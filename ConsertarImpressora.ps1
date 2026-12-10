@@ -1,12 +1,11 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
 
-$script:Versao = '2.4.0'
+$script:Versao = '2.4.1'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
     'Novo: ver a fila de impressão e cancelar só um documento (clique no cartão da impressora).',
-    'Novo: nível de tinta nos cartões das impressoras, quando a impressora informa.',
     'Novo em "Mais opções": últimos consertos, copiar diagnóstico e guia para fixar o endereço no roteador.'
 )
 
@@ -1826,20 +1825,7 @@ function Checar-Vigia {
         $eventos += 'O serviço de impressão havia parado e foi reativado.'
     }
     $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
-    $conferirTinta = $false
-    if (-not $script:ProximaTinta -or (Get-Date) -ge $script:ProximaTinta) { $conferirTinta = $true; $script:ProximaTinta = (Get-Date).AddHours(6) }
     foreach ($p in Get-Impressoras) {
-        if ($conferirTinta -and $temRede) {
-            $ipT = IP-Da-Impressora $p
-            if ($ipT) {
-                foreach ($t in @(Ler-Tintas $ipT)) {
-                    $chaveT = "tinta:$($p.Name):$($t.Cor)"
-                    if ($t.Pct -lt 15) {
-                        if (-not $script:Avisadas.ContainsKey($chaveT)) { $script:Avisadas[$chaveT] = $true; $eventos += "A tinta $($t.Cor.ToLower()) da $($p.Name) está acabando ($($t.Pct)%)." }
-                    } else { $script:Avisadas.Remove($chaveT) }
-                }
-            }
-        }
         $cim = Get-Cim $p.Name
         if ($cim.WorkOffline) {
             $cim | Set-CimInstance -Property @{ WorkOffline = $false }
@@ -2452,134 +2438,6 @@ function Remover-Impressora {
 }
 
 # ============================================================
-#   NÍVEL DE TINTA (quando a impressora informa, pela rede)
-#   Fica num texto para poder rodar também em segundo plano.
-# ============================================================
-$script:CodigoTinta = @'
-function Pedido-SNMP-T([byte[]]$oid) {
-    $vb   = @(0x06, $oid.Length) + $oid + @(0x05, 0x00)
-    $vbs  = @(0x30, $vb.Count) + $vb
-    $vbl  = @(0x30, $vbs.Count) + $vbs
-    $pdu  = @(0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00) + $vbl
-    $pduT = @(0xA0, $pdu.Count) + $pdu
-    $msg  = @(0x02, 0x01, 0x00, 0x04, 0x06) + [byte[]][Text.Encoding]::ASCII.GetBytes('public') + $pduT
-    return , ([byte[]](@(0x30, $msg.Count) + $msg))
-}
-
-# Lê um valor (texto ou número) pela rede
-function Ler-SNMP-Valor($ip, [byte[]]$oid) {
-    $udp = New-Object System.Net.Sockets.UdpClient
-    $udp.Client.ReceiveTimeout = 1200
-    try {
-        $pkt = Pedido-SNMP-T $oid
-        $udp.Connect($ip, 161)
-        [void]$udp.Send($pkt, $pkt.Length)
-        $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
-        $r = $udp.Receive([ref]$ep)
-        for ($i = 0; $i -le $r.Length - $oid.Length; $i++) {
-            $igual = $true
-            for ($j = 0; $j -lt $oid.Length; $j++) { if ($r[$i + $j] -ne $oid[$j]) { $igual = $false; break } }
-            if (-not $igual) { continue }
-            $k = $i + $oid.Length
-            $tipo = $r[$k]; $tam = [int]$r[$k + 1]; $k += 2
-            if ($tam -band 0x80) { $nb = $tam -band 0x7F; $tam = 0; for ($m = 0; $m -lt $nb; $m++) { $tam = ($tam * 256) + $r[$k + $m] }; $k += $nb }
-            if ($tipo -eq 0x04) { return ([Text.Encoding]::ASCII.GetString($r, $k, $tam).Trim([char]0).Trim()) }
-            if ($tipo -eq 0x02 -and $tam -gt 0) {
-                [long]$v = 0
-                for ($m = 0; $m -lt $tam; $m++) { $v = ($v * 256) + $r[$k + $m] }
-                if ($r[$k] -band 0x80) { $v -= [long][Math]::Pow(256, $tam) }
-                return $v
-            }
-            return $null
-        }
-    } catch { } finally { $udp.Close() }
-    return $null
-}
-
-# Devolve as tintas (cor e porcentagem) que a impressora informar
-function Ler-Tintas($ip) {
-    $tintas = @()
-    for ($n = 1; $n -le 8; $n++) {
-        $base = [byte[]](0x2B, 0x06, 0x01, 0x02, 0x01, 0x2B, 0x0B, 0x01, 0x01)
-        $desc = Ler-SNMP-Valor $ip ([byte[]]($base + @(0x06, 0x01, $n)))
-        if ($null -eq $desc -or "$desc" -eq '') { break }
-        $max = Ler-SNMP-Valor $ip ([byte[]]($base + @(0x08, 0x01, $n)))
-        $nivel = Ler-SNMP-Valor $ip ([byte[]]($base + @(0x09, 0x01, $n)))
-        $cor = $null
-        if ("$desc" -match '(?i)black|preto|\bbk\b') { $cor = 'Preto' }
-        elseif ("$desc" -match '(?i)cyan|ciano') { $cor = 'Ciano' }
-        elseif ("$desc" -match '(?i)magenta') { $cor = 'Magenta' }
-        elseif ("$desc" -match '(?i)yellow|amarelo') { $cor = 'Amarelo' }
-        if (-not $cor) { continue }
-        $pct = $null
-        if ($max -is [long] -and $nivel -is [long] -and $max -gt 0 -and $nivel -ge 0) { $pct = [int][Math]::Round(100.0 * $nivel / $max) }
-        if ($null -ne $pct) { $tintas += [pscustomobject]@{ Cor = $cor; Pct = [Math]::Min(100, $pct) } }
-    }
-    return , $tintas
-}
-'@
-. ([scriptblock]::Create($script:CodigoTinta))
-
-# Busca a tinta das impressoras de rede em segundo plano e mostra nos cartões
-function Carregar-Tintas {
-    $ips = @($script:CartaoPorIp.Keys)
-    if ($ips.Count -eq 0 -or $script:CargaTinta) { return }
-    if (-not $script:EspacoTinta -or $script:EspacoTinta.RunspaceStateInfo.State -ne 'Opened') {
-        $script:EspacoTinta = [runspacefactory]::CreateRunspace()
-        $script:EspacoTinta.Open()
-    }
-    $ps = [powershell]::Create()
-    $ps.Runspace = $script:EspacoTinta
-    [void]$ps.AddScript('param($ips)' + "`n" + $script:CodigoTinta + "`n" + '$r = @{}; foreach ($ip in $ips) { $r[$ip] = Ler-Tintas $ip }; $r').AddArgument($ips)
-    $script:CargaTinta = [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke() }
-    $script:RelogioTinta.Start()
-}
-
-function Conferir-Tintas {
-    if (-not $script:CargaTinta -or -not $script:CargaTinta.H.IsCompleted) { return }
-    $script:RelogioTinta.Stop()
-    $r = $null
-    try { $r = $script:CargaTinta.PS.EndInvoke($script:CargaTinta.H) | Select-Object -First 1 } catch { }
-    $script:CargaTinta.PS.Dispose(); $script:CargaTinta = $null
-    if (-not $r) { return }
-    foreach ($ip in @($r.Keys)) {
-        $alvo = $script:CartaoPorIp[$ip]
-        $tintas = @($r[$ip])
-        if ($alvo -and $tintas.Count -gt 0) { Mostrar-Tinta-No-Cartao $alvo.Cartao $alvo.Faixa $tintas }
-    }
-}
-
-function Cor-Da-Tinta($nome) {
-    switch ($nome) {
-        'Preto'   { return (Cor 70 70 70) }
-        'Ciano'   { return (Cor 0 168 214) }
-        'Magenta' { return (Cor 214 0 128) }
-        'Amarelo' { return (Cor 240 196 0) }
-    }
-    return $script:Cor.Suave
-}
-
-function Mostrar-Tinta-No-Cartao($cartao, $faixa, $tintas) {
-    $y = $cartao.Height - 6
-    $x = 16
-    $dica = @()
-    foreach ($t in $tintas) {
-        $quadrado = New-Object System.Windows.Forms.Panel
-        $quadrado.Location = New-Object System.Drawing.Point($x, ($y + 3)); $quadrado.Size = New-Object System.Drawing.Size(12, 12)
-        $quadrado.BackColor = Cor-Da-Tinta $t.Cor
-        $cartao.Controls.Add($quadrado)
-        $corTexto = $script:Cor.Suave; if ($t.Pct -lt 15) { $corTexto = $script:Cor.Vermelho }
-        $rotulo = Novo-Rotulo "$($t.Pct)%" ($x + 15) $y $script:Tam.Detalhe -cor $corTexto
-        $cartao.Controls.Add($rotulo)
-        $x += 56
-        $dica += "$($t.Cor): $($t.Pct)%"
-    }
-    $cartao.Height += 24
-    $faixa.Height = $cartao.Height
-    $script:Dicas.SetToolTip($cartao, "Tinta: $($dica -join ', ')")
-}
-
-# ============================================================
 #   JANELA PRINCIPAL
 # ============================================================
 function Clarear($c, $q) { Cor ([Math]::Max(0, $c.R - $q)) ([Math]::Max(0, $c.G - $q)) ([Math]::Max(0, $c.B - $q)) }
@@ -2955,7 +2813,6 @@ function Conferir-Carga {
 
 function Montar-Painel($lista, $portas, $filas = @{}) {
     $script:RelogioPing.Stop()
-    $script:CartaoPorIp = @{}
     $script:Cartoes.SuspendLayout()
     $script:Cartoes.Controls.Clear()
     $script:TotalImpressoras = $lista.Count
@@ -3022,7 +2879,6 @@ function Montar-Painel($lista, $portas, $filas = @{}) {
         elseif ($p.PortName -like 'WSD*') { $conexao = 'Wi-Fi (modo WSD, instável)' }
         elseif ($ip) { $conexao = "Wi-Fi · IP $ip" }
         $script:Dicas.SetToolTip($c, $conexao)
-        if ($ip) { $script:CartaoPorIp[$ip] = [pscustomobject]@{ Cartao = $c; Faixa = $faixa } }
 
         if ($desligada) { Pilula-Estado $pilula $faixa 'ruim'; $script:Ruins++ }
         elseif ($ip) {
@@ -3046,7 +2902,6 @@ function Montar-Painel($lista, $portas, $filas = @{}) {
 
     Atualizar-Resumo
     if ($script:Pendentes.Count -gt 0) { $script:RelogioPing.Start() }
-    Carregar-Tintas
 }
 
 function Abrir-Janela {
@@ -3079,10 +2934,6 @@ function Abrir-Janela {
     $script:RelogioCarga = New-Object System.Windows.Forms.Timer
     $script:RelogioCarga.Interval = 80
     $script:RelogioCarga.add_Tick({ Conferir-Carga })
-    $script:CartaoPorIp = @{}
-    $script:RelogioTinta = New-Object System.Windows.Forms.Timer
-    $script:RelogioTinta.Interval = 200
-    $script:RelogioTinta.add_Tick({ Conferir-Tintas })
 
     # --- Topo ---
     $topo = New-Object System.Windows.Forms.Panel
