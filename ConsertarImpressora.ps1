@@ -1,12 +1,13 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
 
-$script:Versao = '2.2.0'
+$script:Versao = '2.2.1'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Letras padronizadas, em tamanhos mais fáceis de ler.',
-    'Todos os textos foram revisados de acordo com a norma-padrão da língua portuguesa.'
+    'O programa não cria atalhos e apaga qualquer atalho que aparecer.',
+    'Cópias antigas do programa no computador são trocadas pela versão atual.',
+    'Letras padronizadas e textos revisados de acordo com a norma-padrão.'
 )
 
 # ============================================================
@@ -120,21 +121,42 @@ function Remover-Atalhos-Antigos {
         $lugares = @(
             [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'),
             [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))
-        $shell = $null
         foreach ($lugar in $lugares) {
             if (-not $lugar) { continue }
             $atalho = Join-Path $lugar 'Consertar Impressora.lnk'
             if (-not (Test-Path -LiteralPath $atalho)) { continue }
-            if (-not $shell) { $shell = New-Object -ComObject WScript.Shell }
-            $alvo = $shell.CreateShortcut($atalho).TargetPath
-            if ($alvo -like "$pastaAntiga*" -or $alvo -like '*\ConsertarImpressora\*') {
-                Remove-Item -LiteralPath $atalho -Force
-                Registrar-Cedo "Atalho antigo removido: $atalho"
-            }
+            Remove-Item -LiteralPath $atalho -Force
+            Registrar-Cedo "Atalho removido: $atalho"
         }
         if (Test-Path -LiteralPath $pastaAntiga) { Remove-Item -LiteralPath $pastaAntiga -Recurse -Force -ErrorAction SilentlyContinue }
     } catch { }
 }
+# Cópias antigas do "Consertar Impressora.exe" (nos Downloads, na Área de Trabalho...) ainda criam atalhos e abrem
+# a versão velha. Troca todas pela versão atual: abrir qualquer uma delas passa a abrir o programa novo.
+function Substituir-Copias-Antigas {
+    try {
+        if (-not (Test-Path -LiteralPath $script:ExePrograma)) { return }
+        $atual = Get-Item -LiteralPath $script:ExePrograma
+        $vAtual = [version]$atual.VersionInfo.FileVersion
+        $bytes = $null
+        $pastas = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'),
+            (Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('MyDocuments'),
+            (Join-Path $env:LOCALAPPDATA 'ConsertarImpressora'))
+        foreach ($pasta in $pastas) {
+            if (-not $pasta -or -not (Test-Path -LiteralPath $pasta)) { continue }
+            foreach ($arq in @(Get-ChildItem -LiteralPath $pasta -Filter '*.exe' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue)) {
+                if ($arq.FullName -eq $atual.FullName -or $arq.VersionInfo.ProductName -ne 'Consertar Impressora') { continue }
+                $v = $null
+                try { $v = [version]$arq.VersionInfo.FileVersion } catch { continue }
+                if ($v -ge $vAtual) { continue }
+                if (-not $bytes) { $bytes = [IO.File]::ReadAllBytes($atual.FullName) }
+                Trocar-Arquivo $arq.FullName $bytes
+                Registrar-Cedo "Cópia antiga do programa atualizada: $($arq.FullName) (era $v)"
+            }
+        }
+    } catch { }
+}
+
 if (-not $Auto) { Remover-Atalhos-Antigos }
 
 function Rodando-No-PowerShell { return ((Get-Process -Id $PID).ProcessName -eq 'powershell') }
@@ -204,6 +226,7 @@ function Atualizar-Exe($web) {
         $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/Consertar%20Impressora.exe.sig$quebra")).Trim())
         if (-not (Assinatura-Valida $dados $assinatura)) { Registrar 'ATUALIZAÇÃO DO .EXE RECUSADA: assinatura errada.'; return }
         Trocar-Arquivo $script:ExePrograma $dados
+        Substituir-Copias-Antigas
     } catch { }
 }
 
@@ -1742,6 +1765,7 @@ function Iniciar-Vigia {
     $script:Sumidas = @{}
     $script:Avisadas = @{}
     Corrigir-Inicio
+    Substituir-Copias-Antigas
 
     $script:Icone = New-Object System.Windows.Forms.NotifyIcon
     $script:Icone.Icon = Icone-Fofo
@@ -1826,6 +1850,7 @@ function Iniciar-Vigia {
         $script:RelogioAtualizacao.Interval = 1800000
         if (-not [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()) { return }
         $nova = Procurar-Atualizacao
+        if (-not $nova -and (Versao-De-Arquivo $ArqInstalado) -gt [version]$script:Versao) { $nova = Versao-De-Arquivo $ArqInstalado }
         if ($nova) { Reiniciar-Vigia-Atualizado $nova }
         elseif (-not $PeloPowerShell -and (Rodando-No-PowerShell) -and (Test-Path -LiteralPath $script:ExePrograma)) {
             Registrar 'VIGIA: passando a rodar pelo Consertar Impressora.exe'
