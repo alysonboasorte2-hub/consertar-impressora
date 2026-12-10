@@ -1,12 +1,11 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando)
 
-$script:Versao = '1.9.5'
+$script:Versao = '1.9.8'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Agora eu mostro aqui o que mudou a cada atualização.',
-    'Nomes das opções mais curtos e fáceis de ler.'
+    'Agora eu procuro atualizações a cada 30 minutos.'
 )
 
 # ============================================================
@@ -1633,11 +1632,11 @@ function Iniciar-Vigia {
     $script:Relogio.add_Tick({ Rodar-Checagem })
     $script:Relogio.Start()
 
-    # Atualização: confere 30 segundos depois de ligar e depois a cada 5 minutos
+    # Atualização: confere 30 segundos depois de ligar e depois a cada 30 minutos
     $script:RelogioAtualizacao = New-Object System.Windows.Forms.Timer
     $script:RelogioAtualizacao.Interval = 30000
     $script:RelogioAtualizacao.add_Tick({
-        $script:RelogioAtualizacao.Interval = 300000
+        $script:RelogioAtualizacao.Interval = 1800000
         if (-not [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()) { return }
         $nova = Procurar-Atualizacao
         if ($nova) { Reiniciar-Vigia-Atualizado $nova }
@@ -2313,7 +2312,7 @@ function Abrir-Janela {
     $script:Cartoes.AutoScroll = $true
     $f.Controls.Add($script:Cartoes)
     $atualizar = New-Object System.Windows.Forms.LinkLabel
-    $atualizar.Text = '↻ Olhar de novo'
+    $atualizar.Text = '↻ Atualizar impressoras'
     $atualizar.AutoSize = $true
     $atualizar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
     $atualizar.Location = New-Object System.Drawing.Point(654, 530)
