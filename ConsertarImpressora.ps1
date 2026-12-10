@@ -1,13 +1,13 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
 
-$script:Versao = '2.3.0'
+$script:Versao = '2.3.1'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
+    'Os títulos das janelas não ficam mais cortados.',
     'A instalação de impressoras agora usa também as ferramentas do próprio Windows.',
-    'Se precisar usar a tela "Adicionar impressora", eu acompanho e termino a configuração.',
-    'O programa não cria atalhos e apaga qualquer atalho que aparecer.'
+    'Se precisar usar a tela "Adicionar impressora", eu acompanho e termino a configuração.'
 )
 
 # ============================================================
@@ -349,6 +349,13 @@ function Pedir-Texto($msg) {
     return [Microsoft.VisualBasic.Interaction]::InputBox($msg, 'Consertar Impressora', '')
 }
 
+# Altura que um texto ocupa numa largura (quebrando linhas), para nada ficar cortado
+function Altura-Texto($texto, $fonte, $largura) {
+    $flags = [System.Windows.Forms.TextFormatFlags]::WordBreak
+    $tam = [System.Windows.Forms.TextRenderer]::MeasureText("$texto", $fonte, (New-Object System.Drawing.Size($largura, 0)), $flags)
+    return [int]$tam.Height + 4
+}
+
 function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
     if (-not $script:Form) { return -1 }
     $f = New-Object System.Windows.Forms.Form
@@ -363,13 +370,16 @@ function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
 
     $l = New-Object System.Windows.Forms.Label
     $l.Text = $titulo; $l.AutoSize = $false
-    $l.Location = New-Object System.Drawing.Point(18, 14); $l.Size = New-Object System.Drawing.Size(484, 44)
     $l.Font = Fonte $script:Tam.Secao -Negrito
+    $altTitulo = Altura-Texto $titulo $l.Font 484
+    $l.Location = New-Object System.Drawing.Point(18, 14); $l.Size = New-Object System.Drawing.Size(484, $altTitulo)
     $l.ForeColor = $script:Cor.Texto
     $f.Controls.Add($l)
 
+    $yLista = 14 + $altTitulo + 10
     $lb = New-Object System.Windows.Forms.ListBox
-    $lb.Location = New-Object System.Drawing.Point(18, 62); $lb.Size = New-Object System.Drawing.Size(484, 226)
+    $lb.IntegralHeight = $false
+    $lb.Location = New-Object System.Drawing.Point(18, $yLista); $lb.Size = New-Object System.Drawing.Size(484, 226)
     $lb.Font = Fonte $script:Tam.Corpo
     $lb.BorderStyle = 'FixedSingle'
     $lb.ForeColor = $script:Cor.Texto
@@ -380,14 +390,16 @@ function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
 
     $ok = New-Object System.Windows.Forms.Button
     $ok.Text = $textoBotao; $ok.DialogResult = 'OK'
-    $ok.Location = New-Object System.Drawing.Point(262, 302); $ok.Size = New-Object System.Drawing.Size(130, 40)
+    $yBotoes = $yLista + 226 + 14
+    $f.ClientSize = New-Object System.Drawing.Size(520, ($yBotoes + 56))
+    $ok.Location = New-Object System.Drawing.Point(262, $yBotoes); $ok.Size = New-Object System.Drawing.Size(130, 40)
     $ok.FlatStyle = 'Flat'; $ok.FlatAppearance.BorderSize = 0; $ok.BackColor = $script:Cor.Menta; $ok.ForeColor = $script:Cor.Texto
     $ok.Font = Fonte $script:Tam.Corpo -Negrito
     $f.Controls.Add($ok)
 
     $cancelar = New-Object System.Windows.Forms.Button
     $cancelar.Text = 'Cancelar'; $cancelar.DialogResult = 'Cancel'
-    $cancelar.Location = New-Object System.Drawing.Point(402, 302); $cancelar.Size = New-Object System.Drawing.Size(100, 40)
+    $cancelar.Location = New-Object System.Drawing.Point(402, $yBotoes); $cancelar.Size = New-Object System.Drawing.Size(100, 40)
     $cancelar.FlatStyle = 'Flat'; $cancelar.FlatAppearance.BorderSize = 0; $cancelar.BackColor = $script:Cor.Cinza; $cancelar.ForeColor = $script:Cor.Texto
     $f.Controls.Add($cancelar)
 
@@ -2293,9 +2305,15 @@ function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null) {
     $f.Font = Fonte $script:Tam.Corpo
     $f.Icon = $script:Form.Icon
 
-    $f.Controls.Add((Novo-Rotulo $titulo 24 18 $script:Tam.Secao -Negrito))
-    $f.Controls.Add((Novo-Rotulo $subtitulo 26 52 $script:Tam.Corpo -cor $script:Cor.Suave))
-    $y = 88
+    $rt = Novo-Rotulo $titulo 24 18 $script:Tam.Secao -Negrito
+    $rt.AutoSize = $false
+    $rt.Size = New-Object System.Drawing.Size(520, (Altura-Texto $titulo $rt.Font 520))
+    $f.Controls.Add($rt)
+    $rs = Novo-Rotulo $subtitulo 26 ($rt.Bottom + 4) $script:Tam.Corpo -cor $script:Cor.Suave
+    $rs.AutoSize = $false
+    $rs.Size = New-Object System.Drawing.Size(518, (Altura-Texto $subtitulo $rs.Font 518))
+    $f.Controls.Add($rs)
+    $y = $rs.Bottom + 14
     if ($Desenho) {
         $pb = New-Object System.Windows.Forms.PictureBox
         $pb.Location = New-Object System.Drawing.Point(24, $y)
