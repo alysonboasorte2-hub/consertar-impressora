@@ -1,11 +1,12 @@
-﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando)
+﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
 
-$script:Versao = '2.1.0'
+$script:Versao = '2.1.2'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
     'Agora apareço com meu nome e minha impressorinha no Gerenciador de Tarefas.',
+    'Não crio mais atalhos, e apago os que versões antigas tinham criado.',
     'Abro mais rápido e não travo enquanto trabalho.',
     'Agora dá para remover todas as impressoras de uma vez.'
 )
@@ -95,6 +96,7 @@ function Copiar-Para-Config {
 }
 
 $script:ExePrograma = Join-Path $PastaConfig 'Consertar Impressora.exe'
+function Registrar-Cedo($t) { Add-Content -Path (Join-Path $PastaConfig 'historico.txt') -Value ('{0:dd/MM/yyyy HH:mm}  {1}' -f (Get-Date), $t) }
 
 # Abre o programa (janela, vigia...) pelo "Consertar Impressora.exe", que aparece com nome e ícone próprios
 function Iniciar-Programa([string]$argumentos = '') {
@@ -110,6 +112,46 @@ function Iniciar-Programa([string]$argumentos = '') {
 function Processos-Do-Programa {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='Consertar Impressora.exe'" |
         Where-Object { $_.ProcessId -ne $PID -and ($_.Name -eq 'Consertar Impressora.exe' -or $_.CommandLine -like '*ConsertarImpressora.ps1*') }
+}
+
+# Versões antigas criavam atalhos na Área de Trabalho e no menu Iniciar, e uma cópia escondida do programa.
+# O programa não cria atalhos: apaga os que as versões antigas deixaram (só os que apontam para aquela cópia).
+function Remover-Atalhos-Antigos {
+    try {
+        $pastaAntiga = Join-Path $env:LOCALAPPDATA 'ConsertarImpressora\programa'
+        $lugares = @(
+            [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'),
+            [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))
+        $shell = $null
+        foreach ($lugar in $lugares) {
+            if (-not $lugar) { continue }
+            $atalho = Join-Path $lugar 'Consertar Impressora.lnk'
+            if (-not (Test-Path -LiteralPath $atalho)) { continue }
+            if (-not $shell) { $shell = New-Object -ComObject WScript.Shell }
+            $alvo = $shell.CreateShortcut($atalho).TargetPath
+            if ($alvo -like "$pastaAntiga*" -or $alvo -like '*\ConsertarImpressora\*') {
+                Remove-Item -LiteralPath $atalho -Force
+                Registrar-Cedo "Atalho antigo removido: $atalho"
+            }
+        }
+        if (Test-Path -LiteralPath $pastaAntiga) { Remove-Item -LiteralPath $pastaAntiga -Recurse -Force -ErrorAction SilentlyContinue }
+    } catch { }
+}
+if (-not $Auto) { Remover-Atalhos-Antigos }
+
+function Rodando-No-PowerShell { return ((Get-Process -Id $PID).ProcessName -eq 'powershell') }
+
+# Se abriu pelo PowerShell (jeito antigo) e o "Consertar Impressora.exe" já existe, passa a vez para ele,
+# para aparecer com nome e ícone próprios. O .exe avisa com -PeloPowerShell quando ele mesmo precisou usar o
+# PowerShell (plano B); nesse caso fica aqui mesmo, senão um ficaria chamando o outro sem parar.
+if ($PeloPowerShell) { Registrar-Cedo 'Aberto pelo PowerShell (plano B do .exe)' }
+elseif ((Rodando-No-PowerShell) -and (Test-Path -LiteralPath $script:ExePrograma) -and -not $Auto) {
+    $argsExe = ''
+    if ($Vigiar) { $argsExe = '-Vigiar' }
+    if ($Boasvindas) { $argsExe += ' -Boasvindas' }
+    if ($Reiniciando) { $argsExe += ' -Reiniciando' }
+    Iniciar-Programa $argsExe
+    exit
 }
 
 # Se já existe uma versão mais nova instalada (baixada pela atualização), passa a vez para ela
@@ -164,9 +206,6 @@ function Atualizar-Exe($web) {
         $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/Consertar%20Impressora.exe.sig$quebra")).Trim())
         if (-not (Assinatura-Valida $dados $assinatura)) { Registrar 'ATUALIZAÇÃO DO .EXE RECUSADA: assinatura errada.'; return }
         Trocar-Arquivo $script:ExePrograma $dados
-        # Cópia antiga que versões passadas deixavam na pasta do usuário (usada por atalhos antigos)
-        $antigo = Join-Path $env:LOCALAPPDATA 'ConsertarImpressora\programa\Consertar Impressora.exe'
-        if (Test-Path -LiteralPath $antigo) { Trocar-Arquivo $antigo $dados }
     } catch { }
 }
 
@@ -1734,6 +1773,14 @@ function Iniciar-Vigia {
         if (-not [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()) { return }
         $nova = Procurar-Atualizacao
         if ($nova) { Reiniciar-Vigia-Atualizado $nova }
+        elseif (-not $PeloPowerShell -and (Rodando-No-PowerShell) -and (Test-Path -LiteralPath $script:ExePrograma)) {
+            Registrar 'VIGIA: passando a rodar pelo Consertar Impressora.exe'
+            $script:Relogio.Stop(); $script:RelogioAtualizacao.Stop()
+            $script:Icone.Visible = $false; $script:Icone.Dispose()
+            try { $script:Trava.ReleaseMutex() } catch { }
+            Iniciar-Programa '-Vigiar -Reiniciando'
+            [System.Windows.Forms.Application]::Exit()
+        }
     })
     $script:RelogioAtualizacao.Start()
 
