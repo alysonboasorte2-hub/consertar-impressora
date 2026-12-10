@@ -1,6 +1,6 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando)
 
-$script:Versao = '1.9.2'
+$script:Versao = '1.9.4'
 
 # ============================================================
 #   CONSERTAR IMPRESSORA  -  feito para a Thays
@@ -28,6 +28,13 @@ if ($Vigiar) { $Auto = $true }   # o vigia trabalha em silêncio
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
+
+# Identidade própria na barra de tarefas: mostra a impressorinha em vez do ícone do PowerShell.
+# (Precisa vir antes de qualquer janela aparecer.)
+try {
+    [void][System.Reflection.Assembly]::Load([Convert]::FromBase64String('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'))
+    [void][ConsertarJanela]::DefinirId('Thays.ConsertarImpressora')
+} catch { }
 
 $PastaConfig  = Join-Path $env:ProgramData 'ConsertarImpressora'
 $ArqHistorico = Join-Path $PastaConfig 'historico.txt'
@@ -512,6 +519,41 @@ function Esta-Pausada($p, $cim) {
     return ("$($p.PrinterStatus)" -match 'Paused|Pausad' -or [int]$cim.ExtendedPrinterStatus -eq 8)
 }
 
+# Como este computador está ligado à rede: cabo, Wi-Fi, qual Wi-Fi
+function Situacao-Rede {
+    $placas = @(Get-NetAdapter -Physical)
+    $wifi = @($placas | Where-Object { "$($_.PhysicalMediaType) $($_.MediaType) $($_.InterfaceDescription) $($_.Name)" -match '(?i)802\.11|wi-?fi|wireless|sem fio|wlan' })
+    $cabo = @($placas | Where-Object { $_.Status -eq 'Up' -and $wifi -notcontains $_ })
+    $wifiLigado = [bool]($wifi | Where-Object { $_.Status -eq 'Up' })
+    $nomeWifi = $null
+    if ($wifiLigado) {
+        foreach ($l in (netsh.exe wlan show interfaces)) { if ($l -match '^\s*SSID\s*:\s*(.+?)\s*$') { $nomeWifi = $Matches[1]; break } }
+    }
+    [pscustomobject]@{ Cabo = ($cabo.Count -gt 0); TemWifi = ($wifi.Count -gt 0); WifiLigado = $wifiLigado; NomeWifi = $nomeWifi }
+}
+
+# Dica de rede em palavras simples, para quando a impressora não aparece ou o erro não some
+function Dica-Rede {
+    if ($script:DicaRede) { return $script:DicaRede }
+    $r = Situacao-Rede
+    $dica = 'O computador precisa estar conectado no MESMO Wi-Fi da impressora. '
+    if ($r.Cabo -and $r.TemWifi -and -not $r.WifiLigado) {
+        $dica += 'Este computador está usando cabo de rede, mas está fora do Wi-Fi: mesmo com o cabo, conecte o computador também ao Wi-Fi da impressora.'
+    } elseif ($r.Cabo -and -not $r.TemWifi) {
+        $dica += 'Este computador usa só cabo de rede: confira se o cabo está ligado no mesmo roteador do Wi-Fi da impressora (se estiver ligado em outro aparelho, como o modem da operadora, o computador fica numa rede diferente).'
+    } elseif ($r.Cabo -and $r.WifiLigado) {
+        $dica += "Mesmo usando cabo de rede, deixe o computador conectado ao Wi-Fi da impressora. Agora ele está no Wi-Fi ""$($r.NomeWifi)"": confira se a impressora está nesse mesmo Wi-Fi."
+    } elseif ($r.WifiLigado -and $r.NomeWifi) {
+        $dica += "Agora ele está no Wi-Fi ""$($r.NomeWifi)"". Se o lugar tem mais de um Wi-Fi (por exemplo, um ""5G"" ou de ""visitantes""), conecte o computador no mesmo da impressora."
+    } elseif ($r.TemWifi -and -not $r.WifiLigado) {
+        $dica += 'O Wi-Fi deste computador está desligado: ligue e conecte no mesmo Wi-Fi da impressora, mesmo que ele esteja usando cabo de rede.'
+    } else {
+        $dica += 'Mesmo que ele use cabo de rede, conecte também ao Wi-Fi da impressora.'
+    }
+    $script:DicaRede = $dica
+    return $dica
+}
+
 function Meus-IPs {
     @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
         ForEach-Object { $_.IPAddress })
@@ -543,6 +585,7 @@ function Reiniciar-Spooler([switch]$LimparFila) {
 }
 
 function Consertar-Inteligente([switch]$Completo) {
+    $script:DicaRede = $null
     $achados = New-Object System.Collections.ArrayList     # o que estava errado e foi consertado
     $pendencias = New-Object System.Collections.ArrayList  # o que a pessoa precisa fazer
     Titulo 'Procurando o problema...'
@@ -609,10 +652,12 @@ function Consertar-Inteligente([switch]$Completo) {
                     $precisaReiniciar = $true
                 } elseif (-not (Mesma-Rede $ip)) {
                     Erro 'O computador parece estar em outra rede Wi-Fi.'
-                    [void]$pendencias.Add("$($p.Name) está em outra rede. Confira se o computador está no MESMO Wi-Fi da impressora (às vezes ele entra na rede ""visitante"" ou ""5G"").")
+                    [void]$pendencias.Add("$($p.Name) está em outra rede. $(Dica-Rede)")
                 } else {
                     Erro 'Não encontrei a impressora na rede.'
-                    [void]$pendencias.Add("$($p.Name) não respondeu. Veja se ela está ligada e com a luz do Wi-Fi acesa. Se estiver, desligue e ligue a impressora, espere 1 minuto e tente de novo.")
+                    [void]$pendencias.Add("$($p.Name) não respondeu. Veja se ela está ligada e com a luz do Wi-Fi acesa.")
+                    [void]$pendencias.Add((Dica-Rede))
+                    [void]$pendencias.Add('Se estiver tudo certo, desligue e ligue a impressora, espere 1 minuto e tente de novo.')
                 }
             }
         } elseif ($p.PortName -like 'WSD*') {
@@ -625,6 +670,10 @@ function Consertar-Inteligente([switch]$Completo) {
                     [void]$achados.Add("$($p.Name) estava num modo de conexão instável (WSD). Troquei para a conexão direta.")
                     $precisaReiniciar = $true
                 }
+            } elseif (-not $Auto -and (Esta-Desconectada $p)) {
+                Erro 'Não encontrei a impressora na rede.'
+                [void]$pendencias.Add("$($p.Name) não foi encontrada na rede. Veja se ela está ligada e com a luz do Wi-Fi acesa.")
+                [void]$pendencias.Add((Dica-Rede))
             }
         } elseif ($p.PortName -like 'USB*' -and (Esta-Desconectada $p)) {
             $temUSBDesligada = $true
@@ -919,7 +968,14 @@ function Procurar-Instalar {
 
     if ($achadas.Count -eq 0) {
         Aviso 'Não encontrei nenhuma impressora disponível.'
-        Info 'Confira se ela está ligada e conectada no MESMO Wi-Fi que este computador.'
+        $script:DicaRede = $null
+        $dica = Dica-Rede
+        Info $dica
+        Avisar ("Não encontrei nenhuma impressora.`n`n" +
+            "1. Veja se a impressora está ligada e com a luz do Wi-Fi acesa.`n" +
+            "2. $dica`n" +
+            "3. Se for impressora de cabo USB, confira se o cabo está bem encaixado nas duas pontas.`n`n" +
+            "Depois, clique em ""Instalar impressora"" de novo.")
         return
     }
     Ok "Encontrei $($achadas.Count) impressora(s)."
@@ -1453,7 +1509,7 @@ function Checar-Vigia {
             $eventos += "$($p.Name) mudou de endereço na rede e já foi reconectada."
         } elseif (-not $script:Avisadas.ContainsKey($p.Name)) {
             $script:Avisadas[$p.Name] = $true
-            $eventos += "$($p.Name) não está respondendo. Ela está ligada e no Wi-Fi?"
+            $eventos += "$($p.Name) não está respondendo. Veja se ela está ligada e se o computador está no mesmo Wi-Fi dela (mesmo usando cabo de rede)."
         }
     }
     return $eventos
