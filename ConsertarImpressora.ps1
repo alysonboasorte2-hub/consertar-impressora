@@ -1,14 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
 
-$script:Versao = '2.1.2'
+$script:Versao = '2.2.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Agora apareço com meu nome e minha impressorinha no Gerenciador de Tarefas.',
-    'Não crio mais atalhos, e apago os que versões antigas tinham criado.',
-    'Abro mais rápido e não travo enquanto trabalho.',
-    'Agora dá para remover todas as impressoras de uma vez.'
+    'Letras padronizadas, em tamanhos mais fáceis de ler.',
+    'Todos os textos foram revisados de acordo com a norma-padrão da língua portuguesa.'
 )
 
 # ============================================================
@@ -271,6 +269,21 @@ $script:Cor = @{
     Roxo     = Cor 150 90 190
 }
 
+# --- Letras: uma família e uma escala só, para tudo ficar fácil de ler ---
+$script:Tam = @{
+    Titulo   = 20     # nome do programa
+    Secao    = 14     # títulos de área e das janelinhas
+    Destaque = 16     # botão principal
+    Bloco    = 13     # botões grandes
+    Corpo    = 10.5   # textos em geral
+    Detalhe  = 10     # informações pequenas (nunca menos que isso)
+}
+function Fonte($tamanho, [switch]$Negrito) {
+    $estilo = [System.Drawing.FontStyle]::Regular
+    if ($Negrito) { $estilo = [System.Drawing.FontStyle]::Bold }
+    return New-Object System.Drawing.Font('Segoe UI', [single]$tamanho, $estilo)
+}
+
 # ============================================================
 #   MENSAGENS (vão para a janela e para o histórico)
 # ============================================================
@@ -283,8 +296,8 @@ function Escrever($texto, $cor, [switch]$Negrito) {
     $script:Log.SelectionStart = $script:Log.TextLength
     $script:Log.SelectionLength = 0
     $script:Log.SelectionColor = $cor
-    if ($Negrito) { $script:Log.SelectionFont = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold) }
-    else { $script:Log.SelectionFont = New-Object System.Drawing.Font('Segoe UI', 10) }
+    if ($Negrito) { $script:Log.SelectionFont = Fonte $script:Tam.Corpo -Negrito }
+    else { $script:Log.SelectionFont = Fonte $script:Tam.Corpo }
     $script:Log.AppendText("$texto`r`n")
     $script:Log.ScrollToCaret()
     Respirar
@@ -322,19 +335,19 @@ function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
     $f.FormBorderStyle = 'FixedDialog'
     $f.MaximizeBox = $false; $f.MinimizeBox = $false
     $f.BackColor = $script:Cor.Fundo
-    $f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $f.Font = Fonte $script:Tam.Corpo
     $f.Icon = $script:Form.Icon
 
     $l = New-Object System.Windows.Forms.Label
     $l.Text = $titulo; $l.AutoSize = $false
     $l.Location = New-Object System.Drawing.Point(18, 14); $l.Size = New-Object System.Drawing.Size(484, 44)
-    $l.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+    $l.Font = Fonte $script:Tam.Secao -Negrito
     $l.ForeColor = $script:Cor.Texto
     $f.Controls.Add($l)
 
     $lb = New-Object System.Windows.Forms.ListBox
     $lb.Location = New-Object System.Drawing.Point(18, 62); $lb.Size = New-Object System.Drawing.Size(484, 226)
-    $lb.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $lb.Font = Fonte $script:Tam.Corpo
     $lb.BorderStyle = 'FixedSingle'
     $lb.ForeColor = $script:Cor.Texto
     foreach ($i in $itens) { [void]$lb.Items.Add("$i") }
@@ -346,7 +359,7 @@ function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
     $ok.Text = $textoBotao; $ok.DialogResult = 'OK'
     $ok.Location = New-Object System.Drawing.Point(262, 302); $ok.Size = New-Object System.Drawing.Size(130, 40)
     $ok.FlatStyle = 'Flat'; $ok.FlatAppearance.BorderSize = 0; $ok.BackColor = $script:Cor.Menta; $ok.ForeColor = $script:Cor.Texto
-    $ok.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+    $ok.Font = Fonte $script:Tam.Corpo -Negrito
     $f.Controls.Add($ok)
 
     $cancelar = New-Object System.Windows.Forms.Button
@@ -542,7 +555,7 @@ function Trocar-IP($p, $ip) {
     $agora = Get-Printer -Name $p.Name
     if ($agora -and (IP-Da-Impressora $agora) -eq $ip) {
         Lembrar-MAC $p.Name $ip
-        Registrar "'$($p.Name)' mudou para o IP $ip"
+        Registrar """$($p.Name)"" mudou para o IP $ip"
         return $true
     }
     return $false
@@ -670,19 +683,19 @@ function Situacao-Rede {
 function Dica-Rede {
     if ($script:DicaRede) { return $script:DicaRede }
     $r = Situacao-Rede
-    $dica = 'O computador precisa estar conectado no MESMO Wi-Fi da impressora. '
+    $dica = 'O computador precisa estar conectado à mesma rede Wi-Fi da impressora. '
     if ($r.Cabo -and $r.TemWifi -and -not $r.WifiLigado) {
-        $dica += 'Este computador está usando cabo de rede, mas está fora do Wi-Fi: mesmo com o cabo, conecte o computador também ao Wi-Fi da impressora.'
+        $dica += 'Este computador está usando cabo de rede, mas não está conectado ao Wi-Fi. Mesmo com o cabo, conecte-o também ao Wi-Fi da impressora.'
     } elseif ($r.Cabo -and -not $r.TemWifi) {
-        $dica += 'Este computador usa só cabo de rede: confira se o cabo está ligado no mesmo roteador do Wi-Fi da impressora (se estiver ligado em outro aparelho, como o modem da operadora, o computador fica numa rede diferente).'
+        $dica += 'Este computador usa somente cabo de rede. Verifique se o cabo está ligado ao mesmo roteador do Wi-Fi da impressora; se estiver ligado a outro aparelho, como o modem da operadora, o computador ficará em uma rede diferente.'
     } elseif ($r.Cabo -and $r.WifiLigado) {
-        $dica += "Mesmo usando cabo de rede, deixe o computador conectado ao Wi-Fi da impressora. Agora ele está no Wi-Fi ""$($r.NomeWifi)"": confira se a impressora está nesse mesmo Wi-Fi."
+        $dica += "Mesmo usando cabo de rede, mantenha o computador conectado ao Wi-Fi da impressora. No momento, ele está no Wi-Fi ""$($r.NomeWifi)""; verifique se a impressora está nessa mesma rede."
     } elseif ($r.WifiLigado -and $r.NomeWifi) {
-        $dica += "Agora ele está no Wi-Fi ""$($r.NomeWifi)"". Se o lugar tem mais de um Wi-Fi (por exemplo, um ""5G"" ou de ""visitantes""), conecte o computador no mesmo da impressora."
+        $dica += "No momento, ele está no Wi-Fi ""$($r.NomeWifi)"". Se o local tiver mais de uma rede Wi-Fi (por exemplo, uma ""5G"" ou uma de ""visitantes""), conecte o computador à mesma rede da impressora."
     } elseif ($r.TemWifi -and -not $r.WifiLigado) {
-        $dica += 'O Wi-Fi deste computador está desligado: ligue e conecte no mesmo Wi-Fi da impressora, mesmo que ele esteja usando cabo de rede.'
+        $dica += 'O Wi-Fi deste computador está desligado. Ligue-o e conecte-se à mesma rede Wi-Fi da impressora, mesmo que o computador esteja usando cabo de rede.'
     } else {
-        $dica += 'Mesmo que ele use cabo de rede, conecte também ao Wi-Fi da impressora.'
+        $dica += 'Mesmo que ele use cabo de rede, conecte-o também ao Wi-Fi da impressora.'
     }
     $script:DicaRede = $dica
     return $dica
@@ -729,14 +742,14 @@ function Consertar-Inteligente([switch]$Completo) {
     $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
     if (-not $temRede) {
         Aviso 'Este computador está sem rede.'
-        [void]$pendencias.Add('Este computador está sem Wi-Fi ou internet. Conecte no Wi-Fi e tente de novo.')
+        [void]$pendencias.Add('Este computador está sem conexão com o Wi-Fi ou com a internet. Conecte-o ao Wi-Fi e tente novamente.')
     }
 
     # 2) O serviço de impressão do Windows está funcionando?
     if ((Get-Service Spooler).Status -ne 'Running') {
         Info 'O serviço de impressão estava parado.'
-        if (Reiniciar-Spooler) { Ok 'Serviço de impressão religado.'; [void]$achados.Add('O serviço de impressão do Windows estava parado. Religuei.') }
-        else { Erro 'O serviço de impressão não quis iniciar.'; [void]$pendencias.Add('O serviço de impressão do Windows não quer iniciar. Reinicie o computador.'); return [pscustomobject]@{ Achados = $achados; Pendencias = $pendencias } }
+        if (Reiniciar-Spooler) { Ok 'O serviço de impressão foi reativado.'; [void]$achados.Add('O serviço de impressão do Windows estava parado e foi reativado.') }
+        else { Erro 'O serviço de impressão não iniciou.'; [void]$pendencias.Add('O serviço de impressão do Windows não iniciou. Reinicie o computador.'); return [pscustomobject]@{ Achados = $achados; Pendencias = $pendencias } }
     }
 
     $lista = Get-Impressoras
@@ -757,14 +770,14 @@ function Consertar-Inteligente([switch]$Completo) {
         # Modo "usar offline"
         if ($cim.WorkOffline) {
             $cim | Set-CimInstance -Property @{ WorkOffline = $false }
-            Ok 'Estava marcada como "offline". Religuei.'
-            [void]$achados.Add("$($p.Name) estava marcada como ""offline"" no Windows. Religuei.")
+            Ok 'Estava marcada como "offline" e foi reativada.'
+            [void]$achados.Add("$($p.Name) estava marcada como ""offline"" no Windows e foi reativada.")
         }
         # Pausada
         if (Esta-Pausada $p $cim) {
             Invoke-CimMethod -InputObject $cim -MethodName Resume | Out-Null
-            Ok 'Estava pausada. Despausei.'
-            [void]$achados.Add("$($p.Name) estava pausada. Despausei.")
+            Ok 'Estava pausada, e a impressão foi retomada.'
+            [void]$achados.Add("$($p.Name) estava pausada, e a impressão foi retomada.")
         }
         # Problema na própria impressora (papel, tinta, tampa...)
         $fisico = Erro-Fisico $cim
@@ -781,32 +794,32 @@ function Consertar-Inteligente([switch]$Completo) {
                 Aviso "Não respondeu no endereço $ip. Procurando na rede..."
                 $novo = Reencontrar $p
                 if ($novo -and (Trocar-IP $p $novo)) {
-                    Ok "Achei! Ela mudou para o endereço $novo e já reconectei."
-                    [void]$achados.Add("$($p.Name) tinha mudado de endereço na rede ($ip → $novo). Reconectei.")
+                    Ok "Encontrada! Ela mudou para o endereço $novo e foi reconectada."
+                    [void]$achados.Add("$($p.Name) mudou de endereço na rede ($ip → $novo) e foi reconectada.")
                     $precisaReiniciar = $true
                 } elseif (-not (Mesma-Rede $ip)) {
                     Erro 'O computador parece estar em outra rede Wi-Fi.'
                     [void]$pendencias.Add("$($p.Name) está em outra rede. $(Dica-Rede)")
                 } else {
                     Erro 'Não encontrei a impressora na rede.'
-                    [void]$pendencias.Add("$($p.Name) não respondeu. Veja se ela está ligada e com a luz do Wi-Fi acesa.")
+                    [void]$pendencias.Add("$($p.Name) não respondeu. Verifique se ela está ligada e com a luz do Wi-Fi acesa.")
                     [void]$pendencias.Add((Dica-Rede))
-                    [void]$pendencias.Add('Se estiver tudo certo, desligue e ligue a impressora, espere 1 minuto e tente de novo.')
+                    [void]$pendencias.Add('Se estiver tudo certo, desligue e ligue a impressora, aguarde um minuto e tente novamente.')
                 }
             }
         } elseif ($p.PortName -like 'WSD*') {
-            Aviso 'Está ligada pelo modo WSD, que cai com frequência.'
+            Aviso 'Está conectada pelo modo WSD, que costuma cair com frequência.'
             $novo = $null
             if (-not $Auto -and $temRede) { Info 'Procurando a impressora na rede...'; $novo = Reencontrar $p }
             if ($novo) {
-                if ((Perguntar "Encontrei '$($p.Name)' no endereço $novo.`n`nTrocar para a conexão direta pelo endereço, que não fica caindo?") -and (Trocar-IP $p $novo)) {
+                if ((Perguntar "Encontrei ""$($p.Name)"" no endereço $novo.`n`nDeseja trocar para a conexão direta pelo endereço, que é mais estável?") -and (Trocar-IP $p $novo)) {
                     Ok "Agora ela está ligada pelo endereço $novo."
-                    [void]$achados.Add("$($p.Name) estava num modo de conexão instável (WSD). Troquei para a conexão direta.")
+                    [void]$achados.Add("$($p.Name) estava em um modo de conexão instável (WSD) e passou para a conexão direta.")
                     $precisaReiniciar = $true
                 }
             } elseif (-not $Auto -and (Esta-Desconectada $p)) {
                 Erro 'Não encontrei a impressora na rede.'
-                [void]$pendencias.Add("$($p.Name) não foi encontrada na rede. Veja se ela está ligada e com a luz do Wi-Fi acesa.")
+                [void]$pendencias.Add("$($p.Name) não foi encontrada na rede. Verifique se ela está ligada e com a luz do Wi-Fi acesa.")
                 [void]$pendencias.Add((Dica-Rede))
             }
         } elseif ($p.PortName -like 'USB*' -and (Esta-Desconectada $p)) {
@@ -821,7 +834,7 @@ function Consertar-Inteligente([switch]$Completo) {
             Start-Sleep -Seconds 1
             if ((Documentos-Travados $p.Name).Count -gt 0) { $precisaReiniciar = $true }
             Ok 'Fila destravada.'
-            [void]$achados.Add("$($p.Name) tinha $($travados.Count) documento(s) travado(s) na fila. Removi; mande imprimir de novo.")
+            [void]$achados.Add("$($p.Name) tinha $($travados.Count) documento(s) travado(s) na fila, que foram removidos. Envie a impressão novamente.")
         }
     }
 
@@ -829,7 +842,7 @@ function Consertar-Inteligente([switch]$Completo) {
     if ($precisaReiniciar) {
         if (Reiniciar-Spooler -LimparFila) {
             Ok 'Serviço de impressão reiniciado e fila limpa.'
-            if ($Completo -and $achados.Count -eq 0) { [void]$achados.Add('Reiniciei o serviço de impressão e limpei a fila.') }
+            if ($Completo -and $achados.Count -eq 0) { [void]$achados.Add('O serviço de impressão foi reiniciado e a fila foi limpa.') }
         }
     }
 
@@ -839,8 +852,8 @@ function Consertar-Inteligente([switch]$Completo) {
         pnputil.exe /scan-devices | Out-Null
         Start-Sleep -Seconds 3; Respirar
         $ainda = @(Get-Impressoras | Where-Object { $_.PortName -like 'USB*' -and (Esta-Desconectada $_) })
-        if ($ainda.Count -gt 0) { [void]$pendencias.Add('A impressora do cabo USB não aparece. Tire o cabo, espere 5 segundos e coloque de novo (de preferência em outra entrada USB).') }
-        else { Ok 'Impressora USB encontrada.'; [void]$achados.Add('A impressora do cabo USB tinha sumido. Encontrei de novo.') }
+        if ($ainda.Count -gt 0) { [void]$pendencias.Add('A impressora conectada pelo cabo USB não foi encontrada. Retire o cabo, aguarde cinco segundos e conecte-o novamente (de preferência, em outra entrada USB).') }
+        else { Ok 'Impressora USB encontrada.'; [void]$achados.Add('A impressora conectada pelo cabo USB não estava aparecendo e foi encontrada novamente.') }
     }
 
     # 5) A impressora padrão certa? (muita gente "imprime" no PDF sem saber)
@@ -849,14 +862,14 @@ function Consertar-Inteligente([switch]$Completo) {
     if (Test-Path $ArqPrincipal) { $principal = (Get-Content $ArqPrincipal -Raw).Trim() }
     if ($principal -and (Get-Printer -Name $principal) -and $padrao.Name -ne $principal) {
         Definir-Padrao $principal | Out-Null
-        Ok "'$principal' voltou a ser a impressora padrão."
-        [void]$achados.Add("A impressora escolhida para imprimir era ""$($padrao.Name)"". Voltei para ""$principal"".")
+        Ok """$principal"" voltou a ser a impressora padrão."
+        [void]$achados.Add("A impressora padrão era ""$($padrao.Name)"" e foi trocada para ""$principal"".")
     } elseif (-not $principal -and $padrao -and $padrao.Name -match $script:FiltroVirtual) {
         $reais = Get-Impressoras
         if ($reais.Count -eq 1) {
             Definir-Padrao $reais[0].Name | Out-Null
-            Ok "'$($reais[0].Name)' agora é a impressora padrão."
-            [void]$achados.Add("O Windows estava mandando tudo para ""$($padrao.Name)"" (que não é uma impressora de verdade). Troquei para ""$($reais[0].Name)"".")
+            Ok """$($reais[0].Name)"" agora é a impressora padrão."
+            [void]$achados.Add("O Windows estava enviando as impressões para ""$($padrao.Name)"", que não é uma impressora física. A impressora padrão foi trocada para ""$($reais[0].Name)"".")
         }
     }
 
@@ -865,12 +878,12 @@ function Consertar-Inteligente([switch]$Completo) {
         foreach ($copia in @(Get-Impressoras | Where-Object { $_.Name -match '\((Cópia|Copia|Copy) \d+\)\s*$' })) {
             $original = ($copia.Name -replace '\s*\((Cópia|Copia|Copy) \d+\)\s*$', '').Trim()
             if (-not (Get-Printer -Name $original)) { continue }
-            if (Perguntar ("Achei a impressora repetida duas vezes:`n`n• $original`n• $($copia.Name)`n`n" +
-                    "Isso confunde na hora de imprimir. Quer que eu remova a cópia ""$($copia.Name)""?")) {
+            if (Perguntar ("A mesma impressora aparece duas vezes:`n`n• $original`n• $($copia.Name)`n`n" +
+                    "Isso pode causar confusão na hora de imprimir. Deseja remover a cópia ""$($copia.Name)""?")) {
                 Remove-Printer -Name $copia.Name
                 if (-not (Get-Printer -Name $copia.Name)) {
                     Ok "Cópia repetida removida: $($copia.Name)."
-                    [void]$achados.Add("A impressora estava repetida (""$($copia.Name)""). Removi a cópia.")
+                    [void]$achados.Add("A impressora estava duplicada (""$($copia.Name)""), e a cópia foi removida.")
                 }
             }
         }
@@ -892,10 +905,10 @@ function Pagina-Teste {
     if (-not $p) { return }
     $r = Invoke-CimMethod -InputObject (Get-Cim $p.Name) -MethodName PrintTestPage
     if ($r.ReturnValue -eq 0) {
-        Ok "Página de teste enviada para '$($p.Name)'."
-        Avisar "Mandei a página de teste!`n`nSe ela sair, está tudo certo. 😊`nSe não sair em 1 minuto, clique em ""Não está imprimindo""."
+        Ok "Página de teste enviada para ""$($p.Name)""."
+        Avisar "A página de teste foi enviada.`n`nSe ela for impressa, está tudo certo.`nSe não for impressa em até um minuto, clique em ""Não está imprimindo""."
     }
-    else { Erro 'Não consegui enviar. Clique em "Não está imprimindo" primeiro.' }
+    else { Erro 'Não foi possível enviar a página de teste. Clique primeiro em "Não está imprimindo".' }
 }
 
 # ============================================================
@@ -906,7 +919,7 @@ function Escolher-Principal {
     $p = Escolher-Impressora 'Qual é a sua impressora principal? Ela sempre volta a ser a padrão.'
     if (-not $p) { return }
     Set-Content -Path $ArqPrincipal -Value $p.Name
-    if (Definir-Padrao $p.Name) { Ok "'$($p.Name)' agora é a impressora padrão." }
+    if (Definir-Padrao $p.Name) { Ok """$($p.Name)"" agora é a impressora padrão." }
 }
 
 # ============================================================
@@ -914,41 +927,41 @@ function Escolher-Principal {
 # ============================================================
 function Ligar-Por-IP {
     Titulo 'Ligar impressora Wi-Fi pelo endereço IP'
-    Info 'Ligar direto pelo IP evita que a impressora fique "sumindo".'
-    Info 'Como achar o IP: no painel da impressora, procure "Rede" ou "Wi-Fi"'
-    Info 'e imprima o relatório de rede. Ou use "Instalar impressora", que mostra o IP.'
+    Info 'A conexão direta pelo IP evita que a impressora desapareça da rede.'
+    Info 'Para encontrar o IP, procure "Rede" ou "Wi-Fi" no painel da impressora'
+    Info 'e imprima o relatório de rede, ou use "Instalar impressora", que mostra o IP.'
 
     $p = Escolher-Impressora 'Qual impressora você quer ligar pelo IP?'
     if (-not $p) { return }
-    $ip = (Pedir-Texto "Digite o IP da impressora '$($p.Name)'`n(exemplo: 192.168.0.25)").Trim()
+    $ip = (Pedir-Texto "Digite o IP da impressora ""$($p.Name)""`n(exemplo: 192.168.0.25)").Trim()
     if (-not $ip) { return }
-    if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { Erro 'Esse IP não parece certo. Confira e tente de novo.'; return }
+    if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { Erro 'O IP digitado não parece correto. Verifique e tente novamente.'; return }
 
     Info 'Testando...'
     if (-not (Responde $ip)) {
         Aviso 'A impressora não respondeu nesse IP.'
-        if (-not (Perguntar "A impressora não respondeu no IP $ip.`n`nQuer configurar mesmo assim?")) { return }
-    } else { Ok 'A impressora respondeu!' }
+        if (-not (Perguntar "A impressora não respondeu no IP $ip.`n`nDeseja configurar mesmo assim?")) { return }
+    } else { Ok 'A impressora respondeu.' }
 
     $nomePorta = "IP_$ip"
     if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
-    if (-not (Get-PrinterPort -Name $nomePorta)) { Erro 'Não consegui criar a conexão pelo IP.'; return }
+    if (-not (Get-PrinterPort -Name $nomePorta)) { Erro 'Não foi possível criar a conexão pelo IP.'; return }
     Desligar-SNMP $nomePorta | Out-Null
     Set-Printer -Name $p.Name -PortName $nomePorta
     Restart-Service Spooler -Force
     Start-Sleep -Seconds 3; Respirar
     if ((Get-Printer -Name $p.Name).PortName -eq $nomePorta) {
-        Ok "'$($p.Name)' agora está ligada direto pelo IP $ip."
+        Ok """$($p.Name)"" agora está ligada direto pelo IP $ip."
         Lembrar-MAC $p.Name $ip
-        Info 'Se o roteador trocar o IP dela, o programa reencontra sozinho.'
+        Info 'Se o roteador trocar o IP, o programa encontrará a impressora novamente.'
         if ("$($p.Name) $($p.DriverName)" -match '(?i)epson') {
-            if (Perguntar ("Para o IP nunca mais mudar, dá para fixá-lo na própria Epson:`n`n" +
-                    "na página de configuração dela, vá em Rede > TCP/IP, troque `"Automático`" por `"Manual`" e mantenha o mesmo IP.`n" +
-                    "(Se pedir senha, normalmente é o número de série, na etiqueta da Epson.)`n`nAbrir a página de configuração agora?")) {
+            if (Perguntar ("Para que o IP não mude mais, é possível fixá-lo na própria Epson:`n`n" +
+                    "na página de configuração da impressora, acesse Rede > TCP/IP, troque `"Automático`" por `"Manual`" e mantenha o mesmo IP.`n" +
+                    "(Se for pedida uma senha, normalmente é o número de série, que está na etiqueta da Epson.)`n`nDeseja abrir a página de configuração agora?")) {
                 Start-Process "http://$ip"
             }
         }
-    } else { Erro 'Não consegui trocar a conexão da impressora.' }
+    } else { Erro 'Não foi possível trocar a conexão da impressora.' }
 }
 
 # ============================================================
@@ -959,10 +972,10 @@ function Correcoes-Permanentes {
 
     Set-Service -Name Spooler -StartupType Automatic
     sc.exe failure Spooler reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
-    Ok 'O serviço de impressão vai se reiniciar sozinho se travar.'
+    Ok 'O serviço de impressão será reiniciado sozinho se travar.'
 
     Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Windows' -Name 'LegacyDefaultPrinterMode' -Value 1 -Type DWord
-    Ok 'O Windows não vai mais trocar a impressora padrão sozinho.'
+    Ok 'O Windows não trocará mais a impressora padrão por conta própria.'
 
     $usb = '2a737441-1930-4402-8d77-b2bebba308a3'
     $sus = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'
@@ -971,18 +984,18 @@ function Correcoes-Permanentes {
     powercfg /setactive SCHEME_CURRENT | Out-Null
     $hubs = @(Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable | Where-Object { $_.InstanceName -match '^USB\\' -and $_.Enable })
     foreach ($h in $hubs) { $h | Set-CimInstance -Property @{ Enable = $false } }
-    Ok 'As portas USB não vão mais "dormir" e derrubar a impressora.'
+    Ok 'As portas USB não entrarão mais em economia de energia, o que evita a desconexão da impressora.'
 
     $n = 0
     foreach ($p in Get-Impressoras) {
         $porta = Get-PrinterPort -Name $p.PortName
         if ($porta.PrinterHostAddress -and (Desligar-SNMP $p.PortName)) { $n++ }
     }
-    if ($n -gt 0) { Ok 'A impressora Wi-Fi não vai mais aparecer "offline" por engano.' }
+    if ($n -gt 0) { Ok 'A impressora Wi-Fi não aparecerá mais como "offline" por engano.' }
 
     Restart-Service Spooler -Force
     Info ''
-    Info 'Pronto! Reinicie o computador uma vez para tudo valer.'
+    Info 'Pronto. Reinicie o computador uma vez para concluir os ajustes.'
 }
 
 # ============================================================
@@ -991,14 +1004,43 @@ function Correcoes-Permanentes {
 function Procurar-Driver($modelo) {
     if (-not $modelo) { return $null }
     $limpo = ($modelo -replace '(?i)\b(series|printer|impressora)\b', '').Trim()
-    $ja = Get-PrinterDriver | Where-Object { $_.Name -like "*$limpo*" } | Select-Object -First 1
-    if ($ja) { return $ja.Name }
+    $drivers = @(Get-PrinterDriver | ForEach-Object { $_.Name })
+    # 1º pelo nome inteiro; 2º pelo código do modelo (ex.: "L3250"), que é o que importa
+    $ja = $drivers | Where-Object { $_ -like "*$limpo*" } | Select-Object -First 1
+    if ($ja) { return $ja }
+    $codigo = $null
+    if ($modelo -match '([A-Za-z]{1,4}-?\d{3,5}[A-Za-z]?)') { $codigo = $Matches[1] }
+    if ($codigo) {
+        $marca = Marca-Da-Impressora ([pscustomobject]@{ Name = $modelo; DriverName = '' })
+        $ja = $drivers | Where-Object { $_ -match "(?i)\b$([regex]::Escape($codigo))\b" -and (-not $marca -or $_ -match "(?i)$marca") } | Select-Object -First 1
+        if ($ja) { return $ja }
+    }
+    # 3º driver que já vem guardado no Windows
     foreach ($nome in @($modelo, $limpo, "$limpo Series", "$limpo PCL 6", "$limpo PCL6", "$limpo PS", "$limpo Class Driver")) {
         Add-PrinterDriver -Name $nome
         if (Get-PrinterDriver -Name $nome) { return $nome }
         Respirar
     }
     return $null
+}
+
+# Espera a impressora aparecer (a instalação pelo driver universal pode levar alguns segundos)
+function Esperar-Impressora($nome, $segundos = 40) {
+    $limite = (Get-Date).AddSeconds($segundos)
+    while ((Get-Date) -lt $limite) {
+        if (Get-Printer -Name $nome) { return $true }
+        foreach ($x in 1..5) { Start-Sleep -Milliseconds 100; Respirar }
+    }
+    return [bool](Get-Printer -Name $nome)
+}
+
+# Guarda o motivo técnico de uma falha (para descobrir o que deu errado)
+function Anotar-Falha($etapa) {
+    $msg = $null
+    if ($Error.Count -gt 0) { $msg = $Error[0].Exception.Message }
+    if (-not $msg) { $msg = 'sem detalhe do Windows' }
+    Registrar "FALHA ($etapa): $msg"
+    Escrever "     ($($etapa): $msg)" $script:Cor.Suave
 }
 
 function Nome-Livre($nome) {
@@ -1010,40 +1052,52 @@ function Nome-Livre($nome) {
 function Instalar-Rede($achada) {
     $ip = $achada.Ip
     $nome = Nome-Livre $achada.Nome
-    Info "Instalando '$nome' (IP $ip)..."
+    Info "Instalando ""$nome"" (IP $ip)..."
+    Registrar "Instalando ""$nome"" no IP $ip (portas abertas: $($achada.Portas -join ', '); modelo: $($achada.Modelo))"
 
-    # 1) Driver da própria Epson, se o Windows já tiver
+    # 1) Driver do fabricante, se o Windows já tiver
     $driver = Procurar-Driver $achada.Modelo
     if ($driver -and ($achada.Portas -contains 9100)) {
+        Info "Usando o driver ""$driver""..."
+        $Error.Clear()
         $nomePorta = "IP_$ip"
         if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
         Desligar-SNMP $nomePorta | Out-Null
         Add-Printer -Name $nome -DriverName $driver -PortName $nomePorta
-        if (Get-Printer -Name $nome) { Ok "Instalada com o driver do fabricante ($driver)."; Lembrar-MAC $nome $ip; return $nome }
+        if (Esperar-Impressora $nome 15) { Ok "Instalada com o driver do fabricante ($driver)."; Lembrar-MAC $nome $ip; return $nome }
+        Anotar-Falha 'driver do fabricante'
+    } elseif (-not $driver) {
+        Info 'O driver do fabricante não está neste computador.'
     }
 
-    # 2) Driver universal do Windows (IPP)
+    # 2) Driver universal do Windows (IPP): funciona com a maioria das impressoras atuais
     if ($achada.Portas -contains 631) {
-        Info 'Tentando o driver universal do Windows...'
-        Add-Printer -Name $nome -IppURL "http://$($ip):631/ipp/print"
-        if (Get-Printer -Name $nome) { Ok 'Instalada com o driver universal do Windows.'; Lembrar-MAC $nome $ip; return $nome }
+        Info 'Tentando o driver universal do Windows (pode levar até um minuto)...'
+        foreach ($url in @("http://$($ip):631/ipp/print", "http://$($ip):631/ipp", "http://$($ip):631/ipp/printer")) {
+            $Error.Clear()
+            Add-Printer -Name $nome -IppURL $url
+            if (Esperar-Impressora $nome 40) { Ok 'Instalada com o driver universal do Windows.'; Lembrar-MAC $nome $ip; return $nome }
+            Anotar-Falha "driver universal ($url)"
+        }
     }
 
     # 3) Driver universal PCL6 (só laser; Epson jato de tinta não usa)
     if ($achada.Portas -contains 9100 -and "$($achada.Nome) $($achada.Modelo)" -notmatch '(?i)epson') {
+        $Error.Clear()
         Add-PrinterDriver -Name 'Microsoft PCL6 Class Driver'
         if (Get-PrinterDriver -Name 'Microsoft PCL6 Class Driver') {
             $nomePorta = "IP_$ip"
             if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
             Desligar-SNMP $nomePorta | Out-Null
             Add-Printer -Name $nome -DriverName 'Microsoft PCL6 Class Driver' -PortName $nomePorta
-            if (Get-Printer -Name $nome) {
+            if (Esperar-Impressora $nome 15) {
                 Ok 'Instalada com o driver universal PCL6.'
-                Aviso 'Se sair impressão estranha (símbolos), instale o driver do fabricante.'
+                Aviso 'Se a impressão sair com símbolos estranhos, instale o driver do fabricante.'
                 Lembrar-MAC $nome $ip
                 return $nome
             }
         }
+        Anotar-Falha 'driver PCL6'
     }
     return $null
 }
@@ -1057,15 +1111,15 @@ function Instalar-USB($achada) {
     pnputil.exe /scan-devices | Out-Null
     Start-Sleep -Seconds 3; Respirar
     $nova = Get-Printer | Where-Object { $antes -notcontains $_.Name -and $_.PortName -like 'USB*' } | Select-Object -First 1
-    if ($nova) { Ok "'$($nova.Name)' instalada!"; return $nova.Name }
+    if ($nova) { Ok """$($nova.Name)"" foi instalada."; return $nova.Name }
     if ((Get-PnpDevice -InstanceId $achada.Id).Status -eq 'OK') { Ok 'O driver foi instalado.' }
     return $null
 }
 
 function Sem-Driver($achada) {
-    Erro 'Não encontrei um driver automático para essa impressora.'
-    $i = Escolher 'Não achei o driver sozinho. O que você quer fazer?' @(
-        'Abrir a tela "Adicionar impressora" do Windows (ele baixa o driver)',
+    Erro 'Não foi encontrado um driver para esta impressora.'
+    $i = Escolher 'Não foi possível encontrar o driver. O que você deseja fazer?' @(
+        'Abrir a tela "Adicionar impressora" do Windows (o Windows baixa o driver)',
         'Pesquisar o driver no site do fabricante') 'Continuar'
     if ($i -eq 0) { Start-Process 'ms-settings:printers' }
     elseif ($i -eq 1) {
@@ -1089,7 +1143,7 @@ function Procurar-Instalar {
         [void]$achadas.Add([pscustomobject]@{ Tipo = 'USB'; Nome = $nm; Modelo = $u.FriendlyName; Ip = $null; Portas = @(); Instalada = $false; Id = $u.InstanceId })
     }
 
-    Info 'Procurando na rede Wi-Fi (uns 10 segundos)...'
+    Info 'Procurando na rede Wi-Fi (cerca de dez segundos)...'
     $instaladas = @(Get-Printer)
     $ipsInstalados = @($instaladas | ForEach-Object { IP-Da-Impressora $_ })
     foreach ($r in Procurar-Rede) {
@@ -1109,7 +1163,7 @@ function Procurar-Instalar {
             "1. Veja se a impressora está ligada e com a luz do Wi-Fi acesa.`n" +
             "2. $dica`n" +
             "3. Se for impressora de cabo USB, confira se o cabo está bem encaixado nas duas pontas.`n`n" +
-            "Depois, clique em ""Instalar impressora"" de novo.")
+            "Depois, clique novamente em ""Instalar impressora"".")
         return
     }
     Ok "Encontrei $($achadas.Count) impressora(s)."
@@ -1119,12 +1173,12 @@ function Procurar-Instalar {
         $estado = 'não instalada'; if ($a.Instalada) { $estado = 'já instalada' }
         "$($a.Nome)   ·   $onde   ·   $estado"
     }
-    $n = Escolher 'Encontrei estas impressoras. Qual você quer instalar?' $textos 'Instalar'
+    $n = Escolher 'Estas impressoras foram encontradas. Qual delas você deseja instalar?' $textos 'Instalar'
     if ($n -lt 0) { return }
     $escolhida = $achadas[$n]
-    if ($escolhida.Instalada -and -not (Perguntar 'Essa impressora já parece estar instalada. Instalar de novo mesmo assim?')) { return }
+    if ($escolhida.Instalada -and -not (Perguntar 'Esta impressora parece já estar instalada. Deseja instalá-la novamente?')) { return }
     if ($escolhida.Tipo -eq 'Wi-Fi' -and -not $escolhida.Modelo) {
-        $dig = (Pedir-Texto 'Não consegui ler o modelo dessa impressora. Digite o modelo (exemplo: Epson L3250):').Trim()
+        $dig = (Pedir-Texto 'Não foi possível identificar o modelo desta impressora. Digite o modelo (por exemplo, Epson L3250):').Trim()
         if ($dig) { $escolhida.Modelo = $dig; $escolhida.Nome = $dig }
     }
 
@@ -1138,11 +1192,11 @@ function Procurar-Instalar {
         return
     }
 
-    if (Perguntar "'$instalada' foi instalada!`n`nQuer que ela seja a sua impressora principal?") {
+    if (Perguntar """$instalada"" foi instalada.`n`nDeseja que ela seja a sua impressora principal?") {
         Set-Content -Path $ArqPrincipal -Value $instalada
-        if (Definir-Padrao $instalada) { Ok "'$instalada' agora é a impressora padrão." }
+        if (Definir-Padrao $instalada) { Ok """$instalada"" agora é a impressora padrão." }
     }
-    if (Perguntar 'Imprimir uma página de teste?') {
+    if (Perguntar 'Deseja imprimir uma página de teste?') {
         Invoke-CimMethod -InputObject (Get-Cim $instalada) -MethodName PrintTestPage | Out-Null
         Ok 'Página de teste enviada.'
     }
@@ -1183,22 +1237,22 @@ $script:BuscaWU = {
 
 function Atualizar-Drivers([switch]$SemPerguntar) {
     Titulo 'Procurando drivers de impressora no Windows Update'
-    Info 'Isso pode levar alguns minutos. Pode deixar a janela aberta.'
+    Info 'Isso pode levar alguns minutos. Mantenha a janela aberta.'
     $r = Esperar-Job (Start-Job -ScriptBlock $script:BuscaWU -ArgumentList (, @()))
-    if (-not $r -or $r.Erro) { Erro 'Não consegui falar com o Windows Update. Confira a internet.'; return }
+    if (-not $r -or $r.Erro) { Erro 'Não foi possível acessar o Windows Update. Verifique a conexão com a internet.'; return }
     $lista = @($r.Lista)
     if ($lista.Count -eq 0) { Ok 'Nenhuma atualização de impressora pendente: está tudo em dia.'; return }
 
     foreach ($u in $lista) { Info "• $($u.Titulo)" }
     if (-not $SemPerguntar) {
         $nomes = ($lista | ForEach-Object { "• $($_.Titulo)" }) -join "`n"
-        if (-not (Perguntar "Encontrei estas atualizações:`n`n$nomes`n`nBaixar e instalar?")) { return }
+        if (-not (Perguntar "Foram encontradas estas atualizações:`n`n$nomes`n`nDeseja baixar e instalar?")) { return }
     }
     Info 'Baixando e instalando...'
     $ids = @($lista | ForEach-Object { $_.Id })
     $r2 = Esperar-Job (Start-Job -ScriptBlock $script:BuscaWU -ArgumentList (, $ids))
-    if ($r2.Resultado -eq 2 -or $r2.Resultado -eq 3) { Ok 'Drivers atualizados!' }
-    else { Erro 'A instalação não deu certo. Tente de novo mais tarde.' }
+    if ($r2.Resultado -eq 2 -or $r2.Resultado -eq 3) { Ok 'Os drivers foram atualizados.' }
+    else { Erro 'Não foi possível concluir a instalação. Tente novamente mais tarde.' }
     if ($r2.Reiniciar) { Aviso 'Reinicie o computador para terminar.' }
 }
 
@@ -1318,21 +1372,21 @@ function Abrir-Tela-Fabricante($p, $tipo) {
             "• No aplicativo HP Smart: Configurações da impressora > Ferramentas ou Qualidade de impressão.`n" +
             "• Na tela da própria impressora: Configurações > Ferramentas (ou Manutenção)."
         if ($ip) {
-            if (Perguntar ($msg + "`n`nQuer que eu abra a página da impressora no navegador?`nLá, procure ""Ferramentas"" > ""Caixa de ferramentas de qualidade de impressão"".")) {
+            if (Perguntar ($msg + "`n`nDeseja abrir a página da impressora no navegador?`nNela, procure ""Ferramentas"" > ""Caixa de ferramentas de qualidade de impressão"".")) {
                 Start-Process "http://$ip"
             }
         } else { Avisar $msg }
         return
     }
     if ($marca -eq 'Brother') {
-        Avisar ("Nas impressoras Brother, $($descr[$tipo]) é feito pelo painel da própria impressora:`n`n" +
+        Avisar ("Nas impressoras Brother, essa manutenção é feita pelo painel da própria impressora:`n`n" +
             "procure o menu ""Tinta"" ou ""Manutenção"" e escolha ""Limpeza"", ""Teste de impressão"" ou ""Alinhamento"".")
         return
     }
     if (Driver-Generico $p) {
-        $msg = "'$($p.Name)' está instalada com o programa genérico do Windows, que não tem as ferramentas de manutenção.`n`n" +
+        $msg = """$($p.Name)"" está instalada com o programa genérico do Windows, que não tem as ferramentas de manutenção.`n`n" +
             "Você pode fazer $($descr[$tipo]) pelo painel da própria impressora (menu ""Manutenção"" ou ""Ferramentas""), " +
-            "ou instalar o programa (driver) do fabricante.`n`nQuer que eu procure o driver na internet?"
+            "ou instalar o programa (driver) do fabricante.`n`nDeseja procurar o driver na internet?"
         if (Perguntar $msg) {
             $termo = "driver $($p.Name) windows"
             if ($marca -eq 'Epson') { $termo += ' site:epson.com.br' }
@@ -1344,17 +1398,17 @@ function Abrir-Tela-Fabricante($p, $tipo) {
     $aba = '"Manutenção"'
     if ($marca -ne 'Epson' -and $marca -ne 'Canon') { $aba = '"Manutenção", "Serviços" ou "Ferramentas"' }
     Avisar ("Vou abrir a janela de configurações da impressora.`n`n" +
-        "1. Clique na aba $aba (fica no alto da janela).`n" +
+        "1. Clique na aba $aba, no alto da janela.`n" +
         "2. Clique em ""$passo"".`n" +
-        "3. Siga os passos que aparecerem na tela.`n`n" +
-        "Se não encontrar, procure a mesma opção no painel da própria impressora.")
+        "3. Siga as instruções exibidas na tela.`n`n" +
+        "Se não encontrar a opção, procure-a no painel da própria impressora.")
     Start-Process rundll32.exe -ArgumentList "printui.dll,PrintUIEntry /e /n `"$($p.Name)`""
 }
 
 function Desenhar-Teste($g, $largura) {
     $g.SmoothingMode = 'AntiAlias'
     $cores = @((Cor 40 40 40), (Cor 0 170 220), (Cor 220 0 140), (Cor 240 200 0))
-    $fonte = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $fonte = Fonte $script:Tam.Detalhe -Negrito
     $metade = [int]($largura / 2)
     foreach ($lado in 0, 1) {
         $x0 = 20 + $lado * $metade
@@ -1379,44 +1433,44 @@ function Teste-Jatos($p) {
     Info 'Coloque uma folha de papel comum na impressora.'
     $enviado = $false
     if ((Marca-Da-Impressora $p) -eq 'Epson') {
-        Info 'Mandando o pedido de teste...'
+        Info 'Enviando o pedido de teste...'
         $enviado = Enviar-Comando $p 'NC'
     }
     if ($enviado) {
         Start-Sleep -Seconds 4; Respirar
         if (Perguntar 'A impressora começou a imprimir a folha de teste (com várias linhas coloridas)?') {
             Ok 'Folha de teste impressa.'
-            Avisar ("Agora olhe a folha com calma:`n`n" +
-                "• Se TODAS as linhas estiverem completas, está tudo certo!`n" +
-                "• Se faltarem pedacinhos em alguma cor, clique em ""Limpar o cabeçote"".")
+            Avisar ("Agora, observe a folha com atenção:`n`n" +
+                "• Se todas as linhas estiverem completas, está tudo certo.`n" +
+                "• Se faltarem partes das linhas em alguma cor, clique em ""Limpar o cabeçote"".")
             return
         }
     }
-    if ((Marca-Da-Impressora $p) -eq 'Epson') { Aviso 'A impressora não aceitou o pedido direto. Vamos pelo outro caminho.' }
+    if ((Marca-Da-Impressora $p) -eq 'Epson') { Aviso 'A impressora não aceitou o pedido direto. Será usado outro caminho.' }
     Abrir-Tela-Fabricante $p 'teste'
 }
 
 function Limpar-Cabecote($p) {
     Titulo "Limpeza do cabeçote - $($p.Name)"
-    Info 'A limpeza gasta um pouco de tinta: faça só se o teste mostrou falhas.'
+    Info 'A limpeza consome um pouco de tinta; faça-a somente se o teste mostrar falhas.'
     $enviado = $false
     if ((Marca-Da-Impressora $p) -eq 'Epson') {
-        if (-not (Perguntar ("A limpeza gasta um pouco de tinta e leva uns 2 minutos.`n`n" +
-                "Faça só se a folha de teste mostrou falhas.`nNão desligue a impressora durante a limpeza.`n`nComeçar a limpeza?"))) { return }
+        if (-not (Perguntar ("A limpeza consome um pouco de tinta e leva cerca de dois minutos.`n`n" +
+                "Faça-a somente se a folha de teste mostrar falhas.`nNão desligue a impressora durante a limpeza.`n`nDeseja começar a limpeza?"))) { return }
         $enviado = Enviar-Comando $p 'CH'
     }
     if ($enviado) {
         Start-Sleep -Seconds 6; Respirar
-        if (Perguntar 'A impressora começou a fazer barulho (é a limpeza acontecendo)?') {
+        if (Perguntar 'A impressora começou a fazer barulho? (Esse é o sinal de que a limpeza está acontecendo.)') {
             Ok 'Limpeza iniciada.'
-            Avisar ("Espere a impressora ficar quietinha (uns 2 minutos).`n`n" +
-                "Depois faça o ""Teste dos jatos"" de novo para conferir.`n`n" +
-                "Se continuar falhando depois de 3 limpezas, deixe a impressora descansar " +
-                "algumas horas (de preferência a noite toda) e confira se tem tinta nos tanques ou cartuchos.")
+            Avisar ("Aguarde até que a impressora fique em silêncio (cerca de dois minutos).`n`n" +
+                "Depois, faça novamente o ""Teste dos jatos"" para conferir.`n`n" +
+                "Se as falhas continuarem depois de três limpezas, deixe a impressora em repouso por " +
+                "algumas horas (de preferência, durante a noite) e verifique se há tinta nos tanques ou cartuchos.")
             return
         }
     }
-    if ((Marca-Da-Impressora $p) -eq 'Epson') { Aviso 'A impressora não aceitou o pedido direto. Vamos pelo outro caminho.' }
+    if ((Marca-Da-Impressora $p) -eq 'Epson') { Aviso 'A impressora não aceitou o pedido direto. Será usado outro caminho.' }
     Abrir-Tela-Fabricante $p 'limpar'
 }
 
@@ -1433,17 +1487,17 @@ function Manutencao {
     if (E-Laser $p) {
         Titulo "Manutenção - $($p.Name)"
         Info 'Impressora a laser: não tem cabeçote de tinta para limpar.'
-        Avisar ("'$($p.Name)' é uma impressora a laser, que não tem cabeçote de tinta para limpar.`n`n" +
-            "Se estiver saindo com listras, manchas ou muito clara:`n" +
+        Avisar ("""$($p.Name)"" é uma impressora a laser, que não tem cabeçote de tinta para limpar.`n`n" +
+            "Se a impressão estiver saindo com listras, manchas ou muito clara:`n" +
             "1. Abra a tampa e retire o toner (o cartucho).`n" +
-            "2. Balance devagar de um lado para o outro, umas 5 vezes.`n" +
-            "3. Coloque de volta e feche a tampa.`n`n" +
-            "Se continuar igual, pode ser hora de trocar o toner.")
+            "2. Balance-o devagar de um lado para o outro, cerca de cinco vezes.`n" +
+            "3. Coloque-o de volta e feche a tampa.`n`n" +
+            "Se o problema continuar, pode ser necessário trocar o toner.")
         return
     }
-    $op = Escolher-Grande 'A impressão está falhando ou com listras?' 'Siga na ordem: primeiro teste, depois limpe só se precisar.' @(
-        @{ T = '1.  Testar os jatos de tinta'; S = 'Imprime uma folha de teste. Gasta pouquinha tinta.'; C = $script:Cor.Ceu;     I = '🔍'; V = 'teste' },
-        @{ T = '2.  Limpar o cabeçote';        S = 'Só se a folha de teste mostrou falhas. Gasta tinta.'; C = $script:Cor.Lavanda; I = '✨'; V = 'limpar' },
+    $op = Escolher-Grande 'A impressão está falhando ou com listras?' 'Siga a ordem: primeiro o teste e, somente se necessário, a limpeza.' @(
+        @{ T = '1.  Testar os jatos de tinta'; S = 'Imprime uma folha de teste. Consome pouca tinta.'; C = $script:Cor.Ceu;     I = '🔍'; V = 'teste' },
+        @{ T = '2.  Limpar o cabeçote';        S = 'Somente se a folha de teste mostrar falhas. Consome tinta.'; C = $script:Cor.Lavanda; I = '✨'; V = 'limpar' },
         @{ T = '3.  Alinhar o cabeçote';       S = 'Se as letras saírem tortas, borradas ou duplicadas.'; C = $script:Cor.Pessego; I = '📐'; V = 'alinhar' }
     ) -Desenho { param($g, $w) Desenhar-Teste $g $w }
     switch ($op) {
@@ -1506,8 +1560,8 @@ function Qualidade {
     $txtPB = 'Imprimir só em preto e branco'; $subPB = 'Economiza a tinta colorida. Bom para textos.'
     if ($pb) { $txtPB = 'Voltar a imprimir colorido'; $subPB = 'Agora está imprimindo só em preto e branco.' }
 
-    $op = Escolher-Grande 'Qual qualidade de impressão você quer?' "Vale para tudo o que imprimir na '$($p.Name)'." @(
-        @{ T = "Rápida$($marca.Draft)";            S = 'Mais rápida e gasta menos tinta. Bom para rascunhos.'; C = $script:Cor.Amarelo; I = '⚡'; V = 'Draft' },
+    $op = Escolher-Grande 'Qual qualidade de impressão você deseja?' "Vale para tudo o que imprimir na ""$($p.Name)""." @(
+        @{ T = "Rápida$($marca.Draft)";            S = 'Mais rápida e consome menos tinta. Ideal para rascunhos.'; C = $script:Cor.Amarelo; I = '⚡'; V = 'Draft' },
         @{ T = "Normal$($marca.Normal)";           S = 'Para o dia a dia. Recomendada.';                        C = $script:Cor.Menta;   I = '👍'; V = 'Normal' },
         @{ T = "Caprichada$($marca.High)";         S = 'Para fotos e trabalhos importantes. Mais lenta.';       C = $script:Cor.Lavanda; I = '🌟'; V = 'High' },
         @{ T = $txtPB;                             S = $subPB;                                                  C = $script:Cor.Cinza;   I = '🖤'; V = 'pb' }
@@ -1518,14 +1572,14 @@ function Qualidade {
         Set-PrintConfiguration -PrinterName $p.Name -Color:$pb
         $agoraPB = -not (Get-PrintConfiguration -PrinterName $p.Name).Color
         if ($agoraPB -ne $pb) {
-            if ($agoraPB) { Ok 'Pronto! Agora vai imprimir só em preto e branco.' } else { Ok 'Pronto! Voltou a imprimir colorido.' }
+            if ($agoraPB) { Ok 'Pronto. Agora a impressão será somente em preto e branco.' } else { Ok 'Pronto. A impressão voltou a ser colorida.' }
             return
         }
     } else {
         $nomes = @{ Draft = 'Rápida'; Normal = 'Normal'; High = 'Caprichada' }
         if (Gravar-Qualidade $p $op) { Ok "Pronto! A qualidade agora é ""$($nomes[$op])""."; return }
     }
-    Aviso 'Essa impressora não deixou mudar por aqui. Vamos pela janela dela.'
+    Aviso 'Esta impressora não permitiu a alteração por aqui. Será aberta a janela de configurações dela.'
     Avisar ("Vou abrir a janela de configurações da impressora.`n`n" +
         "Procure a opção ""Qualidade"" (na primeira aba), escolha a que quiser e clique em ""OK"".")
     Start-Process rundll32.exe -ArgumentList "printui.dll,PrintUIEntry /e /n `"$($p.Name)`""
@@ -1578,8 +1632,8 @@ function Corrigir-Inicio {
 
 function Alternar-Vigia {
     if (Vigia-Ligado) {
-        if (-not (Perguntar ("Desligar o vigia?`n`nO programa vai parar de iniciar com o Windows e não vai mais " +
-                "cuidar da impressora sozinho."))) { return }
+        if (-not (Perguntar ("Deseja desligar o vigia?`n`nO programa deixará de iniciar com o Windows e não cuidará mais " +
+                "da impressora sozinho."))) { return }
         Titulo 'Desligando o vigia'
         Stop-ScheduledTask -TaskName $NomeTarefa
         Unregister-ScheduledTask -TaskName $NomeTarefa -Confirm:$false
@@ -1592,10 +1646,10 @@ function Alternar-Vigia {
     Remove-Item -Path $ArqVigiaDesligado -Force
     if (Registrar-Inicio) {
         Garantir-Vigia -Boasvindas
-        Ok 'Vigia ligado!'
+        Ok 'Vigia ligado.'
         Info 'Um ícone de impressora aparece perto do relógio do Windows'
         Info '(se não aparecer, clique na setinha ^ ao lado do relógio).'
-        Info 'A cada 2 minutos ele confere as impressoras e conserta sozinho,'
+        Info 'A cada dois minutos, ele confere as impressoras e conserta sozinho,'
         Info 'e já começa sozinho toda vez que você ligar o computador.'
     } else { Erro 'Não consegui ligar o vigia.' }
 }
@@ -1605,18 +1659,18 @@ function Checar-Vigia {
     if ((Get-Service Spooler).Status -ne 'Running') {
         Start-Service Spooler
         Start-Sleep -Seconds 3
-        $eventos += 'O serviço de impressão tinha parado e foi religado.'
+        $eventos += 'O serviço de impressão havia parado e foi reativado.'
     }
     $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
     foreach ($p in Get-Impressoras) {
         $cim = Get-Cim $p.Name
         if ($cim.WorkOffline) {
             $cim | Set-CimInstance -Property @{ WorkOffline = $false }
-            $eventos += "$($p.Name) estava em modo offline e foi religada."
+            $eventos += "$($p.Name) estava em modo ""offline"" e foi reativada."
         }
         if (Esta-Pausada $p $cim) {
             Invoke-CimMethod -InputObject $cim -MethodName Resume | Out-Null
-            $eventos += "$($p.Name) estava pausada e foi despausada."
+            $eventos += "$($p.Name) estava pausada, e a impressão foi retomada."
         }
         # Avisa uma vez só sobre papel, tinta, tampa...
         $fisico = Erro-Fisico $cim
@@ -1628,7 +1682,7 @@ function Checar-Vigia {
         if ((Documentos-Travados $p.Name).Count -gt 0) {
             if (-not $script:Avisadas.ContainsKey($chaveFila)) {
                 $script:Avisadas[$chaveFila] = $true
-                $eventos += "Tem um documento travado na fila da $($p.Name). Clique em mim e escolha ""Não está imprimindo""."
+                $eventos += "Há um documento travado na fila da $($p.Name). Clique no ícone e escolha ""Não está imprimindo""."
             }
         } else { $script:Avisadas.Remove($chaveFila) }
         $ip = IP-Da-Impressora $p
@@ -1649,7 +1703,7 @@ function Checar-Vigia {
             $eventos += "$($p.Name) mudou de endereço na rede e já foi reconectada."
         } elseif (-not $script:Avisadas.ContainsKey($p.Name)) {
             $script:Avisadas[$p.Name] = $true
-            $eventos += "$($p.Name) não está respondendo. Veja se ela está ligada e se o computador está no mesmo Wi-Fi dela (mesmo usando cabo de rede)."
+            $eventos += "$($p.Name) não está respondendo. Verifique se ela está ligada e se o computador está na mesma rede Wi-Fi, mesmo usando cabo de rede."
         }
     }
     return $eventos
@@ -1694,12 +1748,12 @@ function Iniciar-Vigia {
     $script:Icone.Text = 'Vigia da impressora'
     $script:Icone.Visible = $true
     if ($Reiniciando) {
-        $script:Icone.ShowBalloonTip(10000, "Atualizei para a versão $($script:Versao) ♥",
+        $script:Icone.ShowBalloonTip(10000, "Atualizado para a versão $($script:Versao)",
             (($script:Novidades | ForEach-Object { "• $_" }) -join "`n"),
             [System.Windows.Forms.ToolTipIcon]::Info)
     } elseif ($Boasvindas) {
-        $script:Icone.ShowBalloonTip(8000, 'Estou aqui! ♥',
-            "Continuo cuidando da impressora aqui pertinho do relógio.`nClique duas vezes em mim para abrir.",
+        $script:Icone.ShowBalloonTip(8000, 'Estou aqui!',
+            "Continuo cuidando da impressora ao lado do relógio.`nClique duas vezes no ícone para abrir.",
             [System.Windows.Forms.ToolTipIcon]::Info)
     }
 
@@ -1720,13 +1774,13 @@ function Iniciar-Vigia {
     })
     $iCompleto.add_Click({
         Consertar
-        $script:Icone.ShowBalloonTip(4000, 'Impressora', 'Conserto completo feito. Mande imprimir de novo.', [System.Windows.Forms.ToolTipIcon]::Info)
+        $script:Icone.ShowBalloonTip(4000, 'Impressora', 'Conserto completo realizado. Envie a impressão novamente.', [System.Windows.Forms.ToolTipIcon]::Info)
     })
     $iAtualizar.add_Click({
         $nova = Procurar-Atualizacao
         if ($nova) { Reiniciar-Vigia-Atualizado $nova; return }
-        if ($script:FalhaAtualizacao) { $msg = 'Não consegui verificar agora. Confira a internet e tente de novo.' }
-        else { $msg = "Está tudo em dia! Você já está com a versão mais nova ($($script:Versao))." }
+        if ($script:FalhaAtualizacao) { $msg = 'Não foi possível verificar agora. Verifique a internet e tente novamente.' }
+        else { $msg = "Está tudo em dia. Você já está com a versão mais recente ($($script:Versao))." }
         $script:Icone.ShowBalloonTip(5000, 'Consertar Impressora', $msg, [System.Windows.Forms.ToolTipIcon]::Info)
     })
     $iSair.add_Click({
@@ -1737,9 +1791,9 @@ function Iniciar-Vigia {
         $dono.Size = New-Object System.Drawing.Size(1, 1)
         $dono.Show()
         $resposta = [System.Windows.Forms.MessageBox]::Show($dono,
-            ("Tem certeza que quer fechar o Consertar Impressora?`n`n" +
-             "Enquanto estiver fechado, ninguém vai ficar de olho na impressora.`n" +
-             "Ele volta sozinho na próxima vez que você ligar o computador."),
+            ("Tem certeza de que deseja fechar o Consertar Impressora?`n`n" +
+             "Enquanto estiver fechado, a impressora não será acompanhada.`n" +
+             "O programa voltará sozinho na próxima vez que você ligar o computador."),
             'Fechar o programa', 'YesNo', 'Question', 'Button2')
         $dono.Close(); $dono.Dispose()
         if ($resposta -ne 'Yes') { return }
@@ -1886,17 +1940,17 @@ function Atualizar-Agora {
         if ($instalada -gt [version]$script:Versao) { $nova = $instalada }
         else {
             if ($script:FalhaAtualizacao) {
-                Erro 'Não consegui verificar agora.'
-                Avisar "Não consegui verificar se há versão nova.`n`nConfira se o computador está com internet e tente de novo daqui a pouco."
+                Erro 'Não foi possível verificar agora.'
+                Avisar "Não foi possível verificar se há uma versão nova.`n`nVerifique a conexão com a internet e tente novamente em alguns minutos."
             } else {
-                Ok "Você já está com a versão mais nova ($($script:Versao))."
-                Avisar "Está tudo em dia! ♥`n`nVocê já está com a versão mais nova do programa ($($script:Versao))."
+                Ok "Você já está com a versão mais recente ($($script:Versao))."
+                Avisar "Está tudo em dia.`n`nVocê já está com a versão mais recente do programa ($($script:Versao))."
             }
             return
         }
     }
-    Ok "Versão $nova instalada!"
-    Avisar "Atualizei o programa para a versão $nova! ♥`n`nVou reabrir a janela."
+    Ok "Versão $nova instalada."
+    Avisar "O programa foi atualizado para a versão $nova.`n`nA janela será reaberta."
     Parar-Vigia
     Start-Sleep -Seconds 1
     if (Vigia-Ligado) { Garantir-Vigia }
@@ -1916,7 +1970,7 @@ function Mostrar-Novidades {
     if ($vista -ge [version]$script:Versao) { return }
     Set-Content -Path $arq -Value $script:Versao
     $lista = ($script:Novidades | ForEach-Object { "•  $_" }) -join "`n"
-    Avisar "✨ O programa foi atualizado para a versão $($script:Versao)!`n`nO que mudou:`n$lista"
+    Avisar "O programa foi atualizado para a versão $($script:Versao).`n`nO que mudou:`n$lista"
 }
 
 # ============================================================
@@ -1927,22 +1981,22 @@ function Remover-Impressora {
     if ($lista.Count -eq 0) { Avisar 'Não há nenhuma impressora instalada para remover.'; return }
     $nomes = @($lista | ForEach-Object { $_.Name })
     $opcoes = @($nomes)
-    if ($nomes.Count -gt 1) { $opcoes = @(">>  TODAS as impressoras ($($nomes.Count)) de uma vez") + $nomes }
-    $i = Escolher 'Qual impressora você quer remover deste computador?' $opcoes 'Remover'
+    if ($nomes.Count -gt 1) { $opcoes = @(">>  Todas as impressoras ($($nomes.Count)) de uma vez") + $nomes }
+    $i = Escolher 'Qual impressora você deseja remover deste computador?' $opcoes 'Remover'
     if ($i -lt 0) { return }
 
     if ($nomes.Count -gt 1 -and $i -eq 0) {
         $alvos = $nomes
         $lista = ($nomes | ForEach-Object { "•  $_" }) -join "`n"
-        $pergunta = "Tem certeza que quer remover TODAS as impressoras deste computador?`n`n$lista`n`n" +
-            "Elas vão sumir da lista de impressoras e os documentos esperando na fila serão cancelados.`n`n" +
-            "As impressoras em si não sofrem nada, e você pode instalar de novo em ""Instalar impressora""."
+        $pergunta = "Tem certeza de que deseja remover todas as impressoras deste computador?`n`n$lista`n`n" +
+            "Elas serão retiradas da lista de impressoras, e os documentos que aguardam na fila serão cancelados.`n`n" +
+            "As impressoras não são afetadas, e você pode instalá-las novamente em ""Instalar impressora""."
     } else {
         if ($nomes.Count -gt 1) { $i-- }
         $alvos = @($nomes[$i])
-        $pergunta = "Tem certeza que quer remover '$($alvos[0])' deste computador?`n`n" +
-            "Ela vai sumir da lista de impressoras e os documentos esperando na fila dela serão cancelados.`n`n" +
-            "A impressora em si não sofre nada, e você pode instalar de novo quando quiser em ""Instalar impressora""."
+        $pergunta = "Tem certeza de que deseja remover ""$($alvos[0])"" deste computador?`n`n" +
+            "Ela será retirada da lista de impressoras, e os documentos que aguardam na fila serão cancelados.`n`n" +
+            "A impressora não é afetada, e você pode instalá-la novamente quando quiser em ""Instalar impressora""."
     }
     if (-not (Perguntar $pergunta -PadraoNao)) { return }
 
@@ -1950,7 +2004,7 @@ function Remover-Impressora {
     $n = 0
     foreach ($nome in $alvos) {
         $n++
-        if ($alvos.Count -gt 1) { Titulo "Removendo $n de $($alvos.Count): $nome" } else { Titulo "Removendo '$nome'" }
+        if ($alvos.Count -gt 1) { Titulo "Removendo $n de $($alvos.Count): $nome" } else { Titulo "Removendo ""$nome""" }
         # O trabalho pesado vai para segundo plano: a janela não trava
         $ok = Em-Segundo-Plano {
             param($nome)
@@ -1958,13 +2012,13 @@ function Remover-Impressora {
             Remove-Printer -Name $nome -ErrorAction SilentlyContinue
             -not (Get-Printer -Name $nome -ErrorAction SilentlyContinue)
         } @($nome)
-        if ([bool]($ok | Select-Object -Last 1)) { Ok "'$nome' removida."; $removidas += $nome }
+        if ([bool]($ok | Select-Object -Last 1)) { Ok """$nome"" removida."; $removidas += $nome }
         else { $falharam += $nome }
     }
 
     # Alguma ficou presa? Reinicia o serviço de impressão e tenta de novo
     if ($falharam.Count -gt 0) {
-        Info 'Algumas estavam ocupadas. Reiniciando o serviço de impressão e tentando de novo...'
+        Info 'Algumas estavam ocupadas. Reiniciando o serviço de impressão e tentando novamente...'
         $resultado = Em-Segundo-Plano {
             param($nomes)
             Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
@@ -1976,9 +2030,9 @@ function Remover-Impressora {
                 if (-not (Get-Printer -Name $nome -ErrorAction SilentlyContinue)) { $nome }
             }
         } @(, $falharam)
-        foreach ($nome in @($resultado)) { if ($nome) { Ok "'$nome' removida."; $removidas += $nome; $falharam = @($falharam | Where-Object { $_ -ne $nome }) } }
+        foreach ($nome in @($resultado)) { if ($nome) { Ok """$nome"" removida."; $removidas += $nome; $falharam = @($falharam | Where-Object { $_ -ne $nome }) } }
     }
-    foreach ($nome in $falharam) { Erro "Não consegui remover '$nome'." }
+    foreach ($nome in $falharam) { Erro "Não foi possível remover ""$nome""." }
 
     # Limpa o que ficou para trás: conexões por IP sem uso e anotações do programa
     if ($removidas.Count -gt 0) {
@@ -1995,10 +2049,10 @@ function Remover-Impressora {
     }
 
     if ($falharam.Count -eq 0) {
-        if ($removidas.Count -gt 1) { Avisar "Pronto! As $($removidas.Count) impressoras foram removidas deste computador." }
-        else { Avisar "Pronto! '$($removidas[0])' foi removida deste computador." }
+        if ($removidas.Count -gt 1) { Avisar "Pronto. As $($removidas.Count) impressoras foram removidas deste computador." }
+        else { Avisar "Pronto. ""$($removidas[0])"" foi removida deste computador." }
     } else {
-        Avisar ("Não consegui remover: $($falharam -join ', ').`n`nReinicie o computador e tente de novo.")
+        Avisar ("Não foi possível remover: $($falharam -join ', ').`n`nReinicie o computador e tente novamente.")
     }
 }
 
@@ -2025,7 +2079,7 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
     $t.Tag = $valor
     $script:CoresBase[$t] = $cor
 
-    $tamEmoji = 24; $tamTitulo = 13; if ($Destaque) { $tamEmoji = 30; $tamTitulo = 16 }
+    $tamEmoji = 24; $tamTitulo = $script:Tam.Bloco; if ($Destaque) { $tamEmoji = 30; $tamTitulo = $script:Tam.Destaque }
     $ic = New-Object System.Windows.Forms.Label
     $ic.Text = $emoji
     $ic.Font = New-Object System.Drawing.Font('Segoe UI Emoji', $tamEmoji)
@@ -2038,7 +2092,7 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
 
     $lt = New-Object System.Windows.Forms.Label
     $lt.Text = $titulo
-    $lt.Font = New-Object System.Drawing.Font('Segoe UI', $tamTitulo, [System.Drawing.FontStyle]::Bold)
+    $lt.Font = Fonte $tamTitulo -Negrito
     $lt.ForeColor = $script:Cor.Texto
     $lt.BackColor = [System.Drawing.Color]::Transparent
     $lt.AutoSize = $false
@@ -2050,7 +2104,7 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
 
     $ls = New-Object System.Windows.Forms.Label
     $ls.Text = $sub
-    $ls.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $ls.Font = Fonte $script:Tam.Corpo
     $ls.ForeColor = $script:Cor.Suave
     $ls.BackColor = [System.Drawing.Color]::Transparent
     $ls.AutoSize = $false
@@ -2082,11 +2136,11 @@ function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null) {
     $f.FormBorderStyle = 'FixedDialog'
     $f.MaximizeBox = $false; $f.MinimizeBox = $false
     $f.BackColor = $script:Cor.Fundo
-    $f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $f.Font = Fonte $script:Tam.Corpo
     $f.Icon = $script:Form.Icon
 
-    $f.Controls.Add((Novo-Rotulo $titulo 24 18 15 -Negrito))
-    $f.Controls.Add((Novo-Rotulo $subtitulo 26 52 10.5 -cor $script:Cor.Suave))
+    $f.Controls.Add((Novo-Rotulo $titulo 24 18 $script:Tam.Secao -Negrito))
+    $f.Controls.Add((Novo-Rotulo $subtitulo 26 52 $script:Tam.Corpo -cor $script:Cor.Suave))
     $y = 88
     if ($Desenho) {
         $pb = New-Object System.Windows.Forms.PictureBox
@@ -2118,7 +2172,7 @@ function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null) {
     $cancelar.Size = New-Object System.Drawing.Size(120, 40)
     $cancelar.FlatStyle = 'Flat'; $cancelar.FlatAppearance.BorderSize = 0
     $cancelar.BackColor = $script:Cor.Cinza; $cancelar.ForeColor = $script:Cor.Texto
-    $cancelar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
+    $cancelar.Font = Fonte $script:Tam.Corpo
     $f.Controls.Add($cancelar)
     $f.CancelButton = $cancelar
     $f.ClientSize = New-Object System.Drawing.Size(568, ($y + 60))
@@ -2138,7 +2192,7 @@ function Novo-Rotulo($texto, $x, $y, $tamanho = 10, [switch]$Negrito, $cor = $nu
     $l.Location = New-Object System.Drawing.Point($x, $y)
     $estilo = [System.Drawing.FontStyle]::Regular
     if ($Negrito) { $estilo = [System.Drawing.FontStyle]::Bold }
-    $l.Font = New-Object System.Drawing.Font('Segoe UI', $tamanho, $estilo)
+    $l.Font = Fonte $tamanho -Negrito:$Negrito
     if ($cor) { $l.ForeColor = $cor } else { $l.ForeColor = $script:Cor.Texto }
     return $l
 }
@@ -2150,7 +2204,7 @@ function Executar($acao) {
     foreach ($l in @($script:LinkVersao, $script:LinkAtualizar)) { if ($l) { $l.Enabled = $false } }
     $script:Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     $script:Humor = 'pensando'; $script:Desenho.Invalidate()
-    $script:Resumo.Text = 'Estou trabalhando... só um instante.'
+    $script:Resumo.Text = 'Trabalhando... aguarde um instante.'
     $script:Log.Clear()
     try { & $acao } catch { Erro "Algo deu errado: $($_.Exception.Message)" }
     finally {
@@ -2168,30 +2222,30 @@ function Consertar-Amigavel {
     $achados = @($r.Achados); $pendencias = @($r.Pendencias)
 
     if ($pendencias.Count -eq 0 -and $achados.Count -eq 0) {
-        if (Perguntar ("Não encontrei nenhum problema: a impressora parece pronta. 😊`n`n" +
-                "Se mesmo assim ela não imprime, posso fazer um conserto mais completo " +
-                "(reinicio o serviço de impressão e limpo a fila).`n`nQuer que eu faça?")) {
+        if (Perguntar ("Nenhum problema foi encontrado: a impressora parece pronta.`n`n" +
+                "Se, mesmo assim, ela não imprimir, posso fazer um conserto mais completo " +
+                "(reiniciar o serviço de impressão e limpar a fila).`n`nDeseja que eu faça isso?")) {
             $r = Consertar-Inteligente -Completo
             $achados = @($r.Achados); $pendencias = @($r.Pendencias)
         } else { return }
     }
 
     $texto = ''
-    if ($achados.Count -gt 0) { $texto += "O que eu encontrei e já consertei:`n" + (($achados | ForEach-Object { "✓ $_" }) -join "`n") + "`n`n" }
+    if ($achados.Count -gt 0) { $texto += "O que foi encontrado e consertado:`n" + (($achados | ForEach-Object { "✓ $_" }) -join "`n") + "`n`n" }
     if ($pendencias.Count -gt 0) {
         $texto += "O que você precisa fazer:`n"
         $n = 1
         foreach ($x in $pendencias) { $texto += "$n. $x`n"; $n++ }
-        $texto += "`nDepois, clique em ""Não está imprimindo"" de novo."
+        $texto += "`nDepois, clique novamente em ""Não está imprimindo""."
         Avisar $texto
         return
     }
-    $texto += 'Pronto! A impressora está funcionando. 😊'
-    if (Perguntar ($texto + "`n`nQuer imprimir uma página de teste para conferir?")) {
+    $texto += 'Pronto! A impressora está funcionando.'
+    if (Perguntar ($texto + "`n`nDeseja imprimir uma página de teste para conferir?")) {
         $alvo = Get-CimInstance Win32_Printer | Where-Object { $_.Default -and $_.Name -notmatch $script:FiltroVirtual } | Select-Object -First 1
         if (-not $alvo) { $alvo = Get-Cim (Get-Impressoras)[0].Name }
         Invoke-CimMethod -InputObject $alvo -MethodName PrintTestPage | Out-Null
-        Ok "Página de teste enviada para '$($alvo.Name)'."
+        Ok "Página de teste enviada para ""$($alvo.Name)""."
     }
 }
 
@@ -2202,15 +2256,15 @@ function Pagina-Teste-Amigavel {
 function Mais-Opcoes {
     $txtVigia = 'Ligar o vigia'; $subVigia = 'Fica de olho na impressora e conserta sozinho.'
     if (Vigia-Ligado) { $txtVigia = 'Desligar o vigia'; $subVigia = 'Hoje ele está ligado, cuidando da impressora.' }
-    $op = Escolher-Grande 'Mais opções' 'Para quando precisar de algo a mais.' @(
+    $op = Escolher-Grande 'Mais opções' 'Para quando você precisar de algo a mais.' @(
         @{ T = 'Escolher a impressora principal'; S = 'Ela sempre volta a ser a escolhida para imprimir.';    C = $script:Cor.Pessego; I = '⭐'; V = 'principal' },
-        @{ T = 'Ligar pelo endereço (IP)';        S = 'Para impressora Wi-Fi que vive desconectando.';      C = $script:Cor.Lavanda; I = '📶'; V = 'ip' },
+        @{ T = 'Ligar pelo endereço (IP)';        S = 'Para impressoras Wi-Fi que desconectam com frequência.';      C = $script:Cor.Lavanda; I = '📶'; V = 'ip' },
         @{ T = $txtVigia;                         S = $subVigia;                                            C = $script:Cor.Menta;   I = '👀'; V = 'vigia' },
         @{ T = 'Atualizar os drivers';            S = 'Procura atualizações da impressora na internet.';    C = $script:Cor.Ceu;     I = '🔄'; V = 'drivers' },
         @{ T = 'Correções permanentes';           S = 'Ajusta o Windows para não derrubar a impressora.';   C = $script:Cor.Rosa;    I = '🛠'; V = 'correcoes' },
         @{ T = 'Abrir configurações da impressora'; S = 'A janela completa da própria impressora.';         C = $script:Cor.Cinza;   I = '⚙'; V = 'config' },
         @{ T = 'Procurar atualização do programa'; S = "Você está com a versão $($script:Versao)."; C = $script:Cor.Ceu; I = '⬇'; V = 'atualizar' },
-        @{ T = 'Remover uma impressora';          S = 'Tira do computador uma impressora que você não usa mais.'; C = $script:Cor.Rosa; I = '🗑'; V = 'remover' }
+        @{ T = 'Remover uma impressora';          S = 'Remove do computador uma impressora que você não usa mais.'; C = $script:Cor.Rosa; I = '🗑'; V = 'remover' }
     )
     switch ($op) {
         'principal' { Escolher-Principal }
@@ -2232,15 +2286,15 @@ function Primeiro-Uso {
     if (Test-Path $marca) { return }
     Set-Content -Path $marca -Value (Get-Date)
     Set-Content -Path (Join-Path $PastaConfig 'novidades-vistas.txt') -Value $script:Versao
-    if (-not (Perguntar ("Olá! Quer que eu ajuste o Windows para a impressora não desconectar mais?`n`n" +
-            "A partir de agora eu também começo junto com o computador e fico de olho na impressora, aqui pertinho do relógio.`n`n(Recomendado)"))) { return }
+    if (-not (Perguntar ("Olá! Deseja que eu ajuste o Windows para que a impressora não desconecte mais?`n`n" +
+            "A partir de agora, também vou iniciar junto com o computador e acompanhar a impressora ao lado do relógio.`n`n(Recomendado)"))) { return }
     Correcoes-Permanentes
     $lista = Get-Impressoras
     if ($lista.Count -eq 1 -and -not (Test-Path $ArqPrincipal)) {
         Set-Content -Path $ArqPrincipal -Value $lista[0].Name
         Definir-Padrao $lista[0].Name | Out-Null
     }
-    Avisar "Prontinho! Agora estou cuidando da sua impressora. 💜`n`nReinicie o computador quando puder."
+    Avisar "Pronto! Agora estou cuidando da sua impressora.`n`nReinicie o computador quando puder."
     Garantir-Vigia -Boasvindas
 }
 
@@ -2252,7 +2306,7 @@ function Pilula-Estado($pilula, $faixa, $estado) {
         $pilula.Text = '✗ Não está respondendo'; $pilula.BackColor = $script:Cor.Rosa; $pilula.ForeColor = $script:Cor.Vermelho
         $faixa.BackColor = Cor 246 170 196
     } else {
-        $pilula.Text = '… conferindo'; $pilula.BackColor = $script:Cor.Cinza; $pilula.ForeColor = $script:Cor.Suave
+        $pilula.Text = '… verificando'; $pilula.BackColor = $script:Cor.Cinza; $pilula.ForeColor = $script:Cor.Suave
         $faixa.BackColor = $script:Cor.Cinza
     }
 }
@@ -2263,7 +2317,7 @@ function Atualizar-Resumo {
         $script:Resumo.Text = 'Vamos instalar sua impressora? Clique em "Instalar impressora".'
     } elseif ($script:Pendentes.Count -gt 0 -and $script:Ruins -eq 0) {
         $script:Humor = 'pensando'
-        $script:Resumo.Text = 'Conferindo suas impressoras...'
+        $script:Resumo.Text = 'Verificando suas impressoras...'
     } elseif ($script:Ruins -eq 0) {
         $script:Humor = 'feliz'
         $script:Resumo.Text = 'Está tudo certo! Pode imprimir à vontade.'
@@ -2322,7 +2376,7 @@ function Atualizar-Painel {
     if ($script:CargaPainel) { $script:RecarregarPainel = $true; return }
     $script:RelogioPing.Stop()
     if ($script:Cartoes.Controls.Count -eq 0) {
-        $script:Cartoes.Controls.Add((Novo-Rotulo 'Procurando suas impressoras...' 0 0 10 -cor $script:Cor.Suave))
+        $script:Cartoes.Controls.Add((Novo-Rotulo 'Procurando suas impressoras...' 0 0 $script:Tam.Corpo -cor $script:Cor.Suave))
     }
     if (-not $script:EspacoPainel -or $script:EspacoPainel.RunspaceStateInfo.State -ne 'Opened') {
         $script:EspacoPainel = [runspacefactory]::CreateRunspace()
@@ -2376,7 +2430,7 @@ function Montar-Painel($lista, $portas) {
         $c.Controls.Add($faixa)
 
         $y = 10
-        $nome = Novo-Rotulo $p.Name 16 $y 10.5 -Negrito
+        $nome = Novo-Rotulo $p.Name 16 $y $script:Tam.Corpo -Negrito
         $nome.AutoSize = $false
         $nome.AutoEllipsis = $true
         $altNome = [System.Windows.Forms.TextRenderer]::MeasureText('Ag', $nome.Font).Height + 2
@@ -2385,7 +2439,7 @@ function Montar-Painel($lista, $portas) {
         $y += $altNome + 2
 
         if ($p.Default) {
-            $principal = Novo-Rotulo '♥ Impressora principal' 17 $y 9.5 -cor $script:Cor.Roxo
+            $principal = Novo-Rotulo '♥ Impressora principal' 17 $y $script:Tam.Detalhe -cor $script:Cor.Roxo
             $c.Controls.Add($principal)
             $y += $principal.PreferredHeight + 4
         }
@@ -2393,7 +2447,7 @@ function Montar-Painel($lista, $portas) {
         $pilula = New-Object System.Windows.Forms.Label
         $pilula.AutoSize = $true
         $pilula.Padding = New-Object System.Windows.Forms.Padding(8, 3, 8, 3)
-        $pilula.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+        $pilula.Font = Fonte $script:Tam.Detalhe -Negrito
         $pilula.Text = '✓ Pronta para imprimir'
         $pilula.Location = New-Object System.Drawing.Point(16, ($y + 2))
         $c.Controls.Add($pilula)
@@ -2421,11 +2475,11 @@ function Montar-Painel($lista, $portas) {
     }
 
     if ($lista.Count -eq 0) {
-        $script:Cartoes.Controls.Add((Novo-Rotulo "Nenhuma impressora instalada.`nClique em ""Instalar impressora""." 0 0 10 -cor $script:Cor.Suave))
+        $script:Cartoes.Controls.Add((Novo-Rotulo "Nenhuma impressora instalada.`nClique em ""Instalar impressora""." 0 0 $script:Tam.Corpo -cor $script:Cor.Suave))
     }
     $script:Cartoes.ResumeLayout()
 
-    if (Vigia-Ligado) { $script:InfoVigia.Text = '♥ Vigia ligado: estou cuidando da impressora o tempo todo' }
+    if (Vigia-Ligado) { $script:InfoVigia.Text = '♥ Vigia ligado: cuidando da impressora o tempo todo' }
     else { $script:InfoVigia.Text = '' }
 
     Atualizar-Resumo
@@ -2452,7 +2506,7 @@ function Abrir-Janela {
     $f.FormBorderStyle = 'FixedSingle'
     $f.MaximizeBox = $false
     $f.BackColor = $script:Cor.Fundo
-    $f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $f.Font = Fonte $script:Tam.Corpo
     $f.Icon = Icone-Fofo
     $script:Dicas = New-Object System.Windows.Forms.ToolTip
     $script:Pendentes = New-Object System.Collections.ArrayList
@@ -2477,17 +2531,17 @@ function Abrir-Janela {
     $script:Desenho.add_Paint({ param($s, $ev) $ev.Graphics.TranslateTransform(3, 4); Desenhar-Impressora $ev.Graphics $script:Humor 1.0 })
     $topo.Controls.Add($script:Desenho)
 
-    $topo.Controls.Add((Novo-Rotulo 'Consertar Impressora' 150 14 22 -Negrito))
-    $script:Resumo = Novo-Rotulo 'Olhando suas impressoras...' 153 60 14 -Negrito -cor $script:Cor.Roxo
+    $topo.Controls.Add((Novo-Rotulo 'Consertar Impressora' 150 14 $script:Tam.Titulo -Negrito))
+    $script:Resumo = Novo-Rotulo 'Verificando suas impressoras...' 153 60 $script:Tam.Secao -Negrito -cor $script:Cor.Roxo
     $topo.Controls.Add($script:Resumo)
-    $script:InfoVigia = Novo-Rotulo '' 155 96 10 -cor $script:Cor.Suave
+    $script:InfoVigia = Novo-Rotulo '' 155 96 $script:Tam.Detalhe -cor $script:Cor.Suave
     $script:InfoVigia.AutoSize = $false
     $script:InfoVigia.Size = New-Object System.Drawing.Size(520, 24)
     $topo.Controls.Add($script:InfoVigia)
     $linkVersao = New-Object System.Windows.Forms.LinkLabel
     $linkVersao.Text = "versão $($script:Versao)  ·  ⬇ Procurar atualização"
     $linkVersao.AutoSize = $true
-    $linkVersao.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+    $linkVersao.Font = Fonte $script:Tam.Detalhe
     $linkVersao.LinkColor = $script:Cor.Roxo
     $linkVersao.ActiveLinkColor = $script:Cor.Texto
     $linkVersao.BackColor = [System.Drawing.Color]::Transparent
@@ -2501,7 +2555,7 @@ function Abrir-Janela {
     $script:RelogioVersao.add_Tick({
         $inst = Versao-De-Arquivo $ArqInstalado
         if ($inst -gt [version]$script:Versao) {
-            $script:LinkVersao.Text = "✨ Versão $inst chegou! Clique para reabrir"
+            $script:LinkVersao.Text = "Versão $inst disponível. Clique para reabrir"
             $script:LinkVersao.Location = New-Object System.Drawing.Point(660, 100)
             $script:RelogioVersao.Stop()
         }
@@ -2510,7 +2564,7 @@ function Abrir-Janela {
     $script:Dicas.SetToolTip($linkVersao, 'Confere na internet se existe uma versão nova do programa')
 
     # --- Pergunta + blocos grandes ---
-    $f.Controls.Add((Novo-Rotulo 'O que você precisa?' 22 144 14 -Negrito))
+    $f.Controls.Add((Novo-Rotulo 'O que você precisa?' 22 144 $script:Tam.Secao -Negrito))
     $script:Blocos = New-Object System.Windows.Forms.FlowLayoutPanel
     $script:Blocos.Location = New-Object System.Drawing.Point(22, 180)
     $script:Blocos.Size = New-Object System.Drawing.Size(612, 384)
@@ -2525,7 +2579,7 @@ function Abrir-Janela {
     [void](Novo-Bloco $script:Blocos 'Mais opções' 'Principal, vigia, drivers e outros ajustes.' $script:Cor.Cinza '⚙' { Mais-Opcoes } 600 64 $clique)
 
     # --- Minhas impressoras ---
-    $f.Controls.Add((Novo-Rotulo 'Minhas impressoras' 654 144 14 -Negrito))
+    $f.Controls.Add((Novo-Rotulo 'Minhas impressoras' 654 144 $script:Tam.Secao -Negrito))
     $script:Cartoes = New-Object System.Windows.Forms.FlowLayoutPanel
     $script:Cartoes.Location = New-Object System.Drawing.Point(654, 180)
     $script:Cartoes.Size = New-Object System.Drawing.Size(270, 340)
@@ -2537,14 +2591,14 @@ function Abrir-Janela {
     $script:LinkAtualizar = $atualizar
     $atualizar.Text = '↻ Atualizar impressoras'
     $atualizar.AutoSize = $true
-    $atualizar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
+    $atualizar.Font = Fonte $script:Tam.Corpo
     $atualizar.Location = New-Object System.Drawing.Point(654, 530)
     $atualizar.LinkColor = $script:Cor.Roxo
     $atualizar.add_LinkClicked({ Atualizar-Painel })
     $f.Controls.Add($atualizar)
 
     # --- O que estou fazendo ---
-    $f.Controls.Add((Novo-Rotulo 'O que estou fazendo' 22 572 11 -Negrito -cor $script:Cor.Suave))
+    $f.Controls.Add((Novo-Rotulo 'O que estou fazendo' 22 572 $script:Tam.Corpo -Negrito -cor $script:Cor.Suave))
     $moldura = New-Object System.Windows.Forms.Panel
     $moldura.Location = New-Object System.Drawing.Point(22, 598)
     $moldura.Size = New-Object System.Drawing.Size(902, 80)
@@ -2560,7 +2614,7 @@ function Abrir-Janela {
     $moldura.Controls.Add($script:Log)
 
     $f.add_Shown({
-        Escrever 'Olá! Escolha acima o que você precisa. 😊' $script:Cor.Texto
+        Escrever 'Olá! Escolha acima o que você precisa.' $script:Cor.Texto
         Atualizar-Painel
         if (-not (Test-Path (Join-Path $PastaConfig 'configurado.txt'))) { Executar { Primeiro-Uso } }
         else { Mostrar-Novidades }
@@ -2573,8 +2627,8 @@ function Abrir-Janela {
         $marca = Join-Path $PastaConfig 'perguntou-vigia.txt'
         if (Test-Path $marca) { return }
         Set-Content -Path $marca -Value (Get-Date)
-        if (Perguntar ("Quer que eu continue cuidando da impressora, aqui pertinho do relógio?`n`n" +
-                "Assim eu conserto sozinho quando ela desconectar.`n`n(Recomendado)")) {
+        if (Perguntar ("Deseja que eu continue cuidando da impressora ao lado do relógio?`n`n" +
+                "Assim, eu conserto sozinho quando ela desconectar.`n`n(Recomendado)")) {
             Alternar-Vigia
         }
     })
