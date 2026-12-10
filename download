@@ -1,0 +1,4 @@
+*.ps1 -text
+*.sig -text
+versao.txt -text
+*.exe binary

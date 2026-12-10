@@ -1,0 +1,2062 @@
+﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando)
+
+$script:Versao = '1.8.0'
+
+# ============================================================
+#   CONSERTAR IMPRESSORA  -  feito para a Thays
+#   Janela amigável que reconecta a impressora, instala,
+#   atualiza drivers e vigia tudo em segundo plano.
+# ============================================================
+
+$ErrorActionPreference = 'SilentlyContinue'
+
+# --- Precisa rodar como administrador -----------------------
+$ehAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $ehAdmin) {
+    $argsExtra = ''
+    if ($Auto)   { $argsExtra = ' -Auto' }
+    if ($Vigiar) { $argsExtra = ' -Vigiar' }
+    if ($Boasvindas) { $argsExtra += ' -Boasvindas' }
+    if ($Reiniciando) { $argsExtra += ' -Reiniciando' }
+    Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"$argsExtra"
+    exit
+}
+
+$script:Caminho = $PSCommandPath
+if ($Vigiar) { $Auto = $true }   # o vigia trabalha em silêncio
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName Microsoft.VisualBasic
+
+$PastaConfig  = Join-Path $env:ProgramData 'ConsertarImpressora'
+$ArqHistorico = Join-Path $PastaConfig 'historico.txt'
+$ArqPrincipal = Join-Path $PastaConfig 'impressora-principal.txt'
+$ArqEnderecos = Join-Path $PastaConfig 'enderecos.txt'
+$NomeTarefa   = 'Consertar Impressora (automatico)'
+New-Item -ItemType Directory -Path $PastaConfig -Force | Out-Null
+$ArqInstalado = Join-Path $PastaConfig 'ConsertarImpressora.ps1'
+
+# --- Atualização automática ---------------------------------
+$script:EnderecoAtualizacao = 'https://raw.githubusercontent.com/alysonboasorte2-hub/consertar-impressora/main'
+$script:ChaveModulo   = 'sR66HHwOpMBvdLro1dh2jQeRXzm31IVUYTVi3RL2uJEXvGqKpIvIScO6VRMba92SubgKQMDFBZeRVlHwZnDgDHw46qPkpCAzZ9PaB80RzLr0bUikj+wDB5/d+lAkjarvRlJN19YTK3jG/TCBx6KCrQMsimYxNh+pBJV034bPYqvZ+3fSANqNHRZFXX4fK3gXcIAnDSFEC76iRSizEMmvKDJULi27izltukGIrskskIESKt/p7eGHmaroAwCD2VN2B6qfdaEK09194uwO6HXQcBgqMN/DG6acQ3MMOOeF9s6FRnWiKjN5ax9g/+Hvuba+AY+FiEdKYwF8DyGZfeYk/3ooimosK+sDYFVI0BFkUTZte3OfhLG68doUP9lMoHbbnSqnFwElB2xtfOY7CDvvoD9BbP8qVqiHDE6gO6eWxPbxxXzmqEiRxDeUjk8cAYQN2I3mvTvPs9Drvq4wzSRw3521gKBqrctiXBC9id5tocgz+bz8BP+WeIBXB6KMO9BT'
+$script:ChaveExpoente = 'AQAB'
+
+# Só administradores podem mexer na pasta do programa (o vigia roda como administrador)
+function Proteger-Pasta {
+    icacls.exe "$PastaConfig" /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
+    icacls.exe "$PastaConfig\*" /reset /T /C /Q | Out-Null
+}
+Proteger-Pasta
+
+function Versao-De-Arquivo($arq) {
+    if (-not (Test-Path -LiteralPath $arq)) { return [version]'0.0.0' }
+    $m = Select-String -LiteralPath $arq -Pattern "^\`$script:Versao = '([\d.]+)'" | Select-Object -First 1
+    if ($m) { return [version]$m.Matches[0].Groups[1].Value }
+    return [version]'0.0.0'
+}
+
+# Guarda esta versão na pasta do programa, mas nunca troca uma versão mais nova por uma mais velha
+function Copiar-Para-Config {
+    if ($script:Caminho -eq $ArqInstalado) { return }
+    if ([version]$script:Versao -ge (Versao-De-Arquivo $ArqInstalado)) {
+        Copy-Item -Path $script:Caminho -Destination $ArqInstalado -Force
+    }
+    $ico = Join-Path (Split-Path $script:Caminho) 'icone.ico'
+    if (Test-Path $ico) { Copy-Item -Path $ico -Destination $PastaConfig -Force }
+}
+
+# Se já existe uma versão mais nova instalada (baixada pela atualização), passa a vez para ela
+if ($script:Caminho -ne $ArqInstalado -and (Versao-De-Arquivo $ArqInstalado) -gt [version]$script:Versao) {
+    $argsNovos = ''
+    if ($Auto -and -not $Vigiar) { $argsNovos = ' -Auto' }
+    if ($Vigiar) { $argsNovos = ' -Vigiar' }
+    if ($Boasvindas) { $argsNovos += ' -Boasvindas' }
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`"$argsNovos"
+    exit
+}
+
+function Assinatura-Valida([byte[]]$dados, [byte[]]$assinatura) {
+    $par = New-Object System.Security.Cryptography.RSAParameters
+    $par.Modulus = [Convert]::FromBase64String($script:ChaveModulo)
+    $par.Exponent = [Convert]::FromBase64String($script:ChaveExpoente)
+    try {
+        $rsa = New-Object System.Security.Cryptography.RSACng
+        $rsa.ImportParameters($par)
+        return $rsa.VerifyData($dados, $assinatura, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    } catch {
+        try {
+            $csp = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+            $csp.ImportParameters($par)
+            return $csp.VerifyData($dados, 'SHA256', $assinatura)
+        } catch { return $false }
+    }
+}
+
+# Procura versão nova na internet. Devolve a versão instalada, ou $null se não houve atualização.
+function Procurar-Atualizacao {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $web = New-Object System.Net.WebClient
+        $web.Headers.Add('User-Agent', 'ConsertarImpressora')
+        $quebra = '?x=' + (Get-Date).Ticks
+        $remota = [version](($web.DownloadString("$script:EnderecoAtualizacao/versao.txt$quebra")).Trim())
+        $instalada = Versao-De-Arquivo $ArqInstalado
+        $minha = [version]$script:Versao
+        if ($instalada -lt $minha) { $instalada = $minha }
+        if ($remota -le $instalada) { return $null }
+
+        $dados = $web.DownloadData("$script:EnderecoAtualizacao/ConsertarImpressora.ps1$quebra")
+        $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/ConsertarImpressora.ps1.sig$quebra")).Trim())
+        if (-not (Assinatura-Valida $dados $assinatura)) {
+            Registrar "ATUALIZAÇÃO RECUSADA: a versão $remota não tem a assinatura certa."
+            return $null
+        }
+        $temp = "$ArqInstalado.novo"
+        [IO.File]::WriteAllBytes($temp, $dados)
+        if ((Versao-De-Arquivo $temp) -ne $remota) { Remove-Item $temp -Force; Registrar 'ATUALIZAÇÃO RECUSADA: versão diferente da anunciada.'; return $null }
+        Move-Item -Path $temp -Destination $ArqInstalado -Force
+        Registrar "Atualizado para a versão $remota"
+        return $remota
+    } catch {
+        return $null
+    }
+}
+
+$script:Form = $null
+$script:Log = $null
+$script:RedeCache = $null
+$script:Modelos = @{}
+
+# --- Cores pastel -------------------------------------------
+function Cor($r, $g, $b) { [System.Drawing.Color]::FromArgb($r, $g, $b) }
+$script:Cor = @{
+    Fundo    = Cor 255 250 252
+    Topo     = Cor 250 228 239
+    Texto    = Cor 74 59 82
+    Suave    = Cor 130 118 138
+    Menta    = Cor 205 239 227
+    Lavanda  = Cor 228 221 248
+    Pessego  = Cor 255 226 204
+    Ceu      = Cor 214 234 248
+    Amarelo  = Cor 255 243 196
+    Rosa     = Cor 249 212 228
+    Cinza    = Cor 236 232 238
+    Branco   = Cor 255 255 255
+    Verde    = Cor 46 139 98
+    Laranja  = Cor 196 120 32
+    Vermelho = Cor 196 64 92
+    Roxo     = Cor 150 90 190
+}
+
+# ============================================================
+#   MENSAGENS (vão para a janela e para o histórico)
+# ============================================================
+function Registrar($t) { Add-Content -Path $ArqHistorico -Value ('{0:dd/MM/yyyy HH:mm}  {1}' -f (Get-Date), $t) }
+
+function Respirar { if ($script:Form) { [System.Windows.Forms.Application]::DoEvents() } }
+
+function Escrever($texto, $cor, [switch]$Negrito) {
+    if (-not $script:Log) { return }
+    $script:Log.SelectionStart = $script:Log.TextLength
+    $script:Log.SelectionLength = 0
+    $script:Log.SelectionColor = $cor
+    if ($Negrito) { $script:Log.SelectionFont = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold) }
+    else { $script:Log.SelectionFont = New-Object System.Drawing.Font('Segoe UI', 10) }
+    $script:Log.AppendText("$texto`r`n")
+    $script:Log.ScrollToCaret()
+    Respirar
+}
+
+function Titulo($t) { Escrever $t $script:Cor.Roxo -Negrito }
+function Ok($t)     { Registrar "OK: $t";    Escrever "✓  $t" $script:Cor.Verde }
+function Aviso($t)  { Registrar "AVISO: $t"; Escrever "!  $t" $script:Cor.Laranja }
+function Erro($t)   { Registrar "ERRO: $t";  Escrever "✗  $t" $script:Cor.Vermelho }
+function Info($t)   { Escrever "     $t" $script:Cor.Suave }
+
+# --- Perguntas em janelinhas --------------------------------
+function Perguntar($msg, [switch]$PadraoNao) {
+    if (-not $script:Form) { return $false }
+    if ($PadraoNao) { $r = [System.Windows.Forms.MessageBox]::Show($script:Form, $msg, 'Consertar Impressora', 'YesNo', 'Warning', 'Button2') }
+    else { $r = [System.Windows.Forms.MessageBox]::Show($script:Form, $msg, 'Consertar Impressora', 'YesNo', 'Question') }
+    return ($r -eq 'Yes')
+}
+
+function Avisar($msg) {
+    if ($script:Form) { [void][System.Windows.Forms.MessageBox]::Show($script:Form, $msg, 'Consertar Impressora', 'OK', 'Information') }
+}
+
+function Pedir-Texto($msg) {
+    if (-not $script:Form) { return '' }
+    return [Microsoft.VisualBasic.Interaction]::InputBox($msg, 'Consertar Impressora', '')
+}
+
+function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
+    if (-not $script:Form) { return -1 }
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Consertar Impressora'
+    $f.ClientSize = New-Object System.Drawing.Size(520, 360)
+    $f.StartPosition = 'CenterParent'
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:Cor.Fundo
+    $f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $f.Icon = $script:Form.Icon
+
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $titulo; $l.AutoSize = $false
+    $l.Location = New-Object System.Drawing.Point(18, 14); $l.Size = New-Object System.Drawing.Size(484, 44)
+    $l.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+    $l.ForeColor = $script:Cor.Texto
+    $f.Controls.Add($l)
+
+    $lb = New-Object System.Windows.Forms.ListBox
+    $lb.Location = New-Object System.Drawing.Point(18, 62); $lb.Size = New-Object System.Drawing.Size(484, 226)
+    $lb.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $lb.BorderStyle = 'FixedSingle'
+    $lb.ForeColor = $script:Cor.Texto
+    foreach ($i in $itens) { [void]$lb.Items.Add("$i") }
+    if ($lb.Items.Count -gt 0) { $lb.SelectedIndex = 0 }
+    $lb.add_DoubleClick({ $this.FindForm().DialogResult = 'OK' })
+    $f.Controls.Add($lb)
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = $textoBotao; $ok.DialogResult = 'OK'
+    $ok.Location = New-Object System.Drawing.Point(262, 302); $ok.Size = New-Object System.Drawing.Size(130, 40)
+    $ok.FlatStyle = 'Flat'; $ok.FlatAppearance.BorderSize = 0; $ok.BackColor = $script:Cor.Menta; $ok.ForeColor = $script:Cor.Texto
+    $ok.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+    $f.Controls.Add($ok)
+
+    $cancelar = New-Object System.Windows.Forms.Button
+    $cancelar.Text = 'Cancelar'; $cancelar.DialogResult = 'Cancel'
+    $cancelar.Location = New-Object System.Drawing.Point(402, 302); $cancelar.Size = New-Object System.Drawing.Size(100, 40)
+    $cancelar.FlatStyle = 'Flat'; $cancelar.FlatAppearance.BorderSize = 0; $cancelar.BackColor = $script:Cor.Cinza; $cancelar.ForeColor = $script:Cor.Texto
+    $f.Controls.Add($cancelar)
+
+    $f.AcceptButton = $ok; $f.CancelButton = $cancelar
+    $r = $f.ShowDialog($script:Form)
+    $idx = $lb.SelectedIndex
+    $f.Dispose()
+    if ($r -eq 'OK') { return $idx }
+    return -1
+}
+
+# ============================================================
+#   AJUDANTES
+# ============================================================
+function Get-Impressoras {
+    @(Get-Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax|Send To|Enviar para' })
+}
+
+function Get-Cim($nome) {
+    Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $nome }
+}
+
+function Responde($ip) {
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    foreach ($tentativa in 1..2) {
+        try { if ($ping.Send($ip, 1000).Status -eq 'Success') { return $true } } catch { }
+        Respirar
+    }
+    return $false
+}
+
+function IP-Da-Impressora($p) {
+    $porta = Get-PrinterPort -Name $p.PortName
+    if ($porta.PrinterHostAddress) { return $porta.PrinterHostAddress }
+    if ($p.PortName -match '(\d{1,3}\.){3}\d{1,3}') { return $Matches[0] }
+    return $null
+}
+
+function Tipo-Conexao($p) {
+    if ($p.PortName -like 'USB*') { return 'Cabo USB' }
+    if ($p.PortName -like 'WSD*') { return 'Wi-Fi (modo WSD, instável)' }
+    $ip = IP-Da-Impressora $p
+    if ($ip) { return "Wi-Fi · IP $ip" }
+    if ($p.Type -eq 'Connection' -or $p.Name -like '\\*') { return 'Compartilhada por outro PC' }
+    return "Porta $($p.PortName)"
+}
+
+function Esta-Desconectada($p) {
+    $cim = Get-Cim $p.Name
+    return ($cim.WorkOffline -eq $true -or "$($p.PrinterStatus)" -match 'Offline|Error|Erro')
+}
+
+function Desligar-SNMP($nomePorta) {
+    $chave = "HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\$nomePorta"
+    if (Test-Path $chave) {
+        Set-ItemProperty -Path $chave -Name 'SNMP Enabled' -Value 0 -Type DWord
+        return $true
+    }
+    return $false
+}
+
+function Escolher-Impressora($pergunta) {
+    $lista = Get-Impressoras
+    if ($lista.Count -eq 0) { Erro 'Nenhuma impressora instalada foi encontrada.'; Avisar 'Não encontrei nenhuma impressora instalada. Clique em "Instalar impressora".'; return $null }
+    if ($lista.Count -eq 1) { return $lista[0] }   # só uma: nem pergunta
+    $i = Escolher $pergunta ($lista | ForEach-Object { $_.Name })
+    if ($i -ge 0) { return $lista[$i] }
+    return $null
+}
+
+function Definir-Padrao($nome) {
+    $cim = Get-Cim $nome
+    if ($cim) { Invoke-CimMethod -InputObject $cim -MethodName SetDefaultPrinter | Out-Null; return $true }
+    return $false
+}
+
+function Esperar-Job($job) {
+    while ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') { Respirar; Start-Sleep -Milliseconds 200 }
+    $r = Receive-Job $job
+    Remove-Job $job -Force
+    return $r
+}
+
+# --- Reencontrar a impressora quando o roteador troca o IP ---
+function Get-MAC($ip) {
+    Responde $ip | Out-Null
+    $viz = Get-NetNeighbor -IPAddress $ip -AddressFamily IPv4 | Select-Object -First 1
+    if ($viz -and $viz.LinkLayerAddress -and $viz.LinkLayerAddress -notmatch '^(00-){5}00$|^(FF-){5}FF$') {
+        return $viz.LinkLayerAddress.ToUpper()
+    }
+    return $null
+}
+
+function MAC-Salvo($nome) {
+    if (Test-Path $ArqEnderecos) {
+        foreach ($l in Get-Content $ArqEnderecos -Encoding UTF8) {
+            $x = $l -split "`t"
+            if ($x[0] -eq $nome) { return $x[1] }
+        }
+    }
+    return $null
+}
+
+function Lembrar-MAC($nome, $ip) {
+    $mac = Get-MAC $ip
+    if (-not $mac) { return }
+    if ((MAC-Salvo $nome) -eq $mac) { return }
+    $linhas = @()
+    if (Test-Path $ArqEnderecos) { $linhas = @(Get-Content $ArqEnderecos -Encoding UTF8 | Where-Object { $_ -and ($_ -split "`t")[0] -ne $nome }) }
+    $linhas += "$nome`t$mac"
+    Set-Content -Path $ArqEnderecos -Value $linhas -Encoding UTF8
+}
+
+function Modelo-Cache($ip) {
+    if (-not $script:Modelos.ContainsKey($ip)) { $script:Modelos[$ip] = Modelo-Impressora $ip }
+    return $script:Modelos[$ip]
+}
+
+function Reencontrar($p) {
+    if ($null -eq $script:RedeCache) { $script:RedeCache = @(Procurar-Rede) }
+    $ipAntigo = IP-Da-Impressora $p
+    $usados = @(Get-Printer | Where-Object { $_.Name -ne $p.Name } | ForEach-Object { IP-Da-Impressora $_ })
+
+    # 1º pelo endereço físico guardado (certeiro, mesmo com 2 Epson iguais)
+    $mac = MAC-Salvo $p.Name
+    if ($mac) {
+        foreach ($r in $script:RedeCache) {
+            if ($r.Ip -ne $ipAntigo -and (Get-MAC $r.Ip) -eq $mac) { return $r.Ip }
+        }
+    }
+    # 2º pelo modelo (só se houver uma única impressora daquele modelo)
+    $candidatas = @()
+    foreach ($r in $script:RedeCache) {
+        if ($usados -contains $r.Ip) { continue }
+        $m = Modelo-Cache $r.Ip
+        if (-not $m) { continue }
+        $m = ($m -replace '(?i)\bseries\b', '').Trim()
+        if ($m -and ($p.DriverName -like "*$m*" -or $p.Name -like "*$m*")) { $candidatas += $r.Ip }
+    }
+    if ($candidatas.Count -eq 1) { return $candidatas[0] }
+    return $null
+}
+
+function Trocar-IP($p, $ip) {
+    if ($p.DriverName -like '*IPP*' -or $p.PortName -match '^https?://') {
+        $nome = $p.Name
+        Remove-Printer -Name $nome
+        Add-Printer -Name $nome -IppURL "http://$($ip):631/ipp/print"
+    } else {
+        $nomePorta = "IP_$ip"
+        if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
+        Desligar-SNMP $nomePorta | Out-Null
+        Set-Printer -Name $p.Name -PortName $nomePorta
+    }
+    $agora = Get-Printer -Name $p.Name
+    if ($agora -and (IP-Da-Impressora $agora) -eq $ip) {
+        Lembrar-MAC $p.Name $ip
+        Registrar "'$($p.Name)' mudou para o IP $ip"
+        return $true
+    }
+    return $false
+}
+
+# --- Busca na rede ------------------------------------------
+function Pedido-SNMP([byte[]]$oid) {
+    $vb   = @(0x06, $oid.Length) + $oid + @(0x05, 0x00)
+    $vbs  = @(0x30, $vb.Count) + $vb
+    $vbl  = @(0x30, $vbs.Count) + $vbs
+    $pdu  = @(0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00) + $vbl
+    $pduT = @(0xA0, $pdu.Count) + $pdu
+    $msg  = @(0x02, 0x01, 0x00, 0x04, 0x06) + [byte[]][Text.Encoding]::ASCII.GetBytes('public') + $pduT
+    return , ([byte[]](@(0x30, $msg.Count) + $msg))
+}
+
+function Ler-SNMP($ip, [byte[]]$oid) {
+    $udp = New-Object System.Net.Sockets.UdpClient
+    $udp.Client.ReceiveTimeout = 1500
+    try {
+        $pkt = Pedido-SNMP $oid
+        $udp.Connect($ip, 161)
+        [void]$udp.Send($pkt, $pkt.Length)
+        $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+        $r = $udp.Receive([ref]$ep)
+        for ($i = 0; $i -le $r.Length - $oid.Length; $i++) {
+            $igual = $true
+            for ($j = 0; $j -lt $oid.Length; $j++) { if ($r[$i + $j] -ne $oid[$j]) { $igual = $false; break } }
+            if (-not $igual) { continue }
+            $k = $i + $oid.Length
+            if ($r[$k] -ne 0x04) { return $null }
+            $tam = [int]$r[$k + 1]; $k += 2
+            if ($tam -band 0x80) {
+                $nb = $tam -band 0x7F; $tam = 0
+                for ($m = 0; $m -lt $nb; $m++) { $tam = ($tam * 256) + $r[$k + $m] }
+                $k += $nb
+            }
+            $txt = [Text.Encoding]::ASCII.GetString($r, $k, $tam).Trim([char]0).Trim()
+            if ($txt) { return $txt }
+            return $null
+        }
+    } catch { } finally { $udp.Close() }
+    return $null
+}
+
+function Modelo-Impressora($ip) {
+    $m = Ler-SNMP $ip ([byte[]](0x2B, 0x06, 0x01, 0x02, 0x01, 0x19, 0x03, 0x02, 0x01, 0x03, 0x01))
+    if (-not $m) {
+        $m = Ler-SNMP $ip ([byte[]](0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00))
+        if ($m) { $m = ($m -split '[;,\r\n]')[0].Trim() }
+    }
+    if ($m -and $m.Length -gt 60) { $m = $m.Substring(0, 60).Trim() }
+    Respirar
+    return $m
+}
+
+function Procurar-Rede {
+    $achados = @{}
+    $meusIPs = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
+        $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixLength -ge 16 })
+    $bases = @{}
+    foreach ($meu in $meusIPs) { $bases[((($meu.IPAddress -split '\.')[0..2]) -join '.')] = $meu.IPAddress }
+    foreach ($base in $bases.Keys) {
+        $tentativas = New-Object System.Collections.ArrayList
+        foreach ($i in 1..254) {
+            $ip = "$base.$i"
+            if ($ip -eq $bases[$base]) { continue }
+            foreach ($porta in 9100, 631) {
+                $cli = New-Object System.Net.Sockets.TcpClient
+                [void]$tentativas.Add([pscustomobject]@{ Ip = $ip; Porta = $porta; Cliente = $cli; Tarefa = $cli.ConnectAsync($ip, $porta) })
+            }
+        }
+        foreach ($x in 1..12) { Start-Sleep -Milliseconds 200; Respirar }
+        foreach ($t in $tentativas) {
+            if ($t.Tarefa.IsCompleted -and -not $t.Tarefa.IsFaulted -and $t.Cliente.Connected) {
+                if (-not $achados.ContainsKey($t.Ip)) { $achados[$t.Ip] = New-Object System.Collections.ArrayList }
+                [void]$achados[$t.Ip].Add($t.Porta)
+            }
+            $t.Cliente.Close()
+        }
+    }
+    foreach ($ip in ($achados.Keys | Sort-Object { [version]$_ })) {
+        [pscustomobject]@{ Ip = $ip; Portas = @($achados[$ip]) }
+    }
+}
+
+# ============================================================
+#   CONSERTAR AGORA
+# ============================================================
+function Consertar {
+    Titulo 'Consertando a impressora...'
+    Registrar '--- Conserto iniciado ---'
+
+    foreach ($p in Get-Impressoras) {
+        $porta = Get-PrinterPort -Name $p.PortName
+        if ($porta.PrinterHostAddress) { Desligar-SNMP $p.PortName | Out-Null }
+    }
+
+    Info 'Reiniciando o serviço de impressão do Windows...'
+    Stop-Service -Name Spooler -Force
+    Start-Sleep -Seconds 2; Respirar
+    $presos = @(Get-ChildItem "$env:SystemRoot\System32\spool\PRINTERS" -File)
+    Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force
+    Set-Service -Name Spooler -StartupType Automatic
+    Start-Service -Name Spooler
+    Start-Sleep -Seconds 3; Respirar
+    if ((Get-Service Spooler).Status -eq 'Running') { Ok 'Serviço de impressão reiniciado.' }
+    else { Erro 'O serviço de impressão não quis iniciar. Reinicie o computador e tente de novo.'; return }
+    if ($presos.Count -gt 0) { Ok 'Documentos travados na fila foram removidos (mande imprimir de novo).' }
+
+    if (Get-Command pnputil.exe) {
+        Info 'Procurando a impressora nas portas USB...'
+        pnputil.exe /scan-devices | Out-Null
+        Start-Sleep -Seconds 2; Respirar
+    }
+
+    $lista = Get-Impressoras
+    if ($lista.Count -eq 0) { Erro 'Nenhuma impressora instalada foi encontrada no Windows.'; return }
+    $script:RedeCache = $null
+    $script:Modelos = @{}
+
+    foreach ($p in $lista) {
+        Info ''
+        Escrever $p.Name $script:Cor.Texto -Negrito
+        Info "Conexão: $(Tipo-Conexao $p)"
+
+        $cim = Get-Cim $p.Name
+        if ($cim.WorkOffline) {
+            $cim | Set-CimInstance -Property @{ WorkOffline = $false }
+            Ok 'Modo "usar offline" desligado.'
+        }
+
+        $ipAtual = IP-Da-Impressora $p
+        if ($ipAtual) {
+            if (Responde $ipAtual) {
+                Ok 'A impressora respondeu na rede.'
+                Lembrar-MAC $p.Name $ipAtual
+            } else {
+                Aviso "A impressora não respondeu no IP $ipAtual."
+                Info 'O roteador pode ter trocado o IP dela. Procurando na rede...'
+                $novo = Reencontrar $p
+                if ($novo -and (Trocar-IP $p $novo)) {
+                    Ok "Achei! Ela mudou para o IP $novo e já reconectei."
+                } else {
+                    Erro 'Não encontrei a impressora na rede.'
+                    Info 'Confira se ela está ligada e se o Wi-Fi dela está aceso.'
+                    Info 'Se acabou de ligar, espere 1 minuto e tente de novo.'
+                }
+            }
+        } elseif ($p.PortName -like 'WSD*') {
+            Aviso 'Esta conexão (WSD) é a que mais desconecta sozinha.'
+            $novo = $null
+            if (-not $Auto) { Info 'Procurando a impressora na rede...'; $novo = Reencontrar $p }
+            if ($novo) {
+                if ((Perguntar "Encontrei '$($p.Name)' no IP $novo.`n`nTrocar para a conexão direta pelo IP, que não fica caindo?") -and (Trocar-IP $p $novo)) {
+                    Ok "Agora ela está ligada pelo IP $novo."
+                }
+            } else {
+                Info 'Para resolver de vez, vá em "Mais opções" > "Ligar pelo endereço (IP)".'
+            }
+        }
+
+        $p2 = Get-Printer -Name $p.Name
+        if (Esta-Desconectada $p2) { Aviso 'Ainda aparece como desconectada.' }
+        else { Ok 'Pronta para imprimir!' }
+    }
+
+    if (Test-Path $ArqPrincipal) {
+        $principal = (Get-Content $ArqPrincipal -Raw).Trim()
+        if ($principal -and (Definir-Padrao $principal)) {
+            Info ''
+            Ok "'$principal' definida como impressora padrão."
+        }
+    }
+    Registrar '--- Conserto terminado ---'
+}
+
+# ============================================================
+#   PÁGINA DE TESTE
+# ============================================================
+function Pagina-Teste {
+    Titulo 'Página de teste'
+    $p = Escolher-Impressora 'Em qual impressora imprimir a página de teste?'
+    if (-not $p) { return }
+    $r = Invoke-CimMethod -InputObject (Get-Cim $p.Name) -MethodName PrintTestPage
+    if ($r.ReturnValue -eq 0) {
+        Ok "Página de teste enviada para '$($p.Name)'."
+        Avisar "Mandei a página de teste!`n`nSe ela sair, está tudo certo. 😊`nSe não sair em 1 minuto, clique em ""Não está imprimindo""."
+    }
+    else { Erro 'Não consegui enviar. Clique em "Não está imprimindo" primeiro.' }
+}
+
+# ============================================================
+#   IMPRESSORA PRINCIPAL
+# ============================================================
+function Escolher-Principal {
+    Titulo 'Impressora principal'
+    $p = Escolher-Impressora 'Qual é a sua impressora principal? Ela sempre volta a ser a padrão.'
+    if (-not $p) { return }
+    Set-Content -Path $ArqPrincipal -Value $p.Name
+    if (Definir-Padrao $p.Name) { Ok "'$($p.Name)' agora é a impressora padrão." }
+}
+
+# ============================================================
+#   LIGAR PELO IP
+# ============================================================
+function Ligar-Por-IP {
+    Titulo 'Ligar impressora Wi-Fi pelo endereço IP'
+    Info 'Ligar direto pelo IP evita que a impressora fique "sumindo".'
+    Info 'Como achar o IP: no painel da impressora, procure "Rede" ou "Wi-Fi"'
+    Info 'e imprima o relatório de rede. Ou use "Instalar impressora", que mostra o IP.'
+
+    $p = Escolher-Impressora 'Qual impressora você quer ligar pelo IP?'
+    if (-not $p) { return }
+    $ip = (Pedir-Texto "Digite o IP da impressora '$($p.Name)'`n(exemplo: 192.168.0.25)").Trim()
+    if (-not $ip) { return }
+    if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { Erro 'Esse IP não parece certo. Confira e tente de novo.'; return }
+
+    Info 'Testando...'
+    if (-not (Responde $ip)) {
+        Aviso 'A impressora não respondeu nesse IP.'
+        if (-not (Perguntar "A impressora não respondeu no IP $ip.`n`nQuer configurar mesmo assim?")) { return }
+    } else { Ok 'A impressora respondeu!' }
+
+    $nomePorta = "IP_$ip"
+    if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
+    if (-not (Get-PrinterPort -Name $nomePorta)) { Erro 'Não consegui criar a conexão pelo IP.'; return }
+    Desligar-SNMP $nomePorta | Out-Null
+    Set-Printer -Name $p.Name -PortName $nomePorta
+    Restart-Service Spooler -Force
+    Start-Sleep -Seconds 3; Respirar
+    if ((Get-Printer -Name $p.Name).PortName -eq $nomePorta) {
+        Ok "'$($p.Name)' agora está ligada direto pelo IP $ip."
+        Lembrar-MAC $p.Name $ip
+        Info 'Se o roteador trocar o IP dela, o programa reencontra sozinho.'
+        if ("$($p.Name) $($p.DriverName)" -match '(?i)epson') {
+            if (Perguntar ("Para o IP nunca mais mudar, dá para fixá-lo na própria Epson:`n`n" +
+                    "na página de configuração dela, vá em Rede > TCP/IP, troque `"Automático`" por `"Manual`" e mantenha o mesmo IP.`n" +
+                    "(Se pedir senha, normalmente é o número de série, na etiqueta da Epson.)`n`nAbrir a página de configuração agora?")) {
+                Start-Process "http://$ip"
+            }
+        }
+    } else { Erro 'Não consegui trocar a conexão da impressora.' }
+}
+
+# ============================================================
+#   CORREÇÕES PERMANENTES
+# ============================================================
+function Correcoes-Permanentes {
+    Titulo 'Aplicando correções permanentes'
+
+    Set-Service -Name Spooler -StartupType Automatic
+    sc.exe failure Spooler reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
+    Ok 'O serviço de impressão vai se reiniciar sozinho se travar.'
+
+    Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Windows' -Name 'LegacyDefaultPrinterMode' -Value 1 -Type DWord
+    Ok 'O Windows não vai mais trocar a impressora padrão sozinho.'
+
+    $usb = '2a737441-1930-4402-8d77-b2bebba308a3'
+    $sus = '48e6b7a6-50f5-4782-a5d4-53bb8f07e226'
+    powercfg /setacvalueindex SCHEME_CURRENT $usb $sus 0 | Out-Null
+    powercfg /setdcvalueindex SCHEME_CURRENT $usb $sus 0 | Out-Null
+    powercfg /setactive SCHEME_CURRENT | Out-Null
+    $hubs = @(Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable | Where-Object { $_.InstanceName -match '^USB\\' -and $_.Enable })
+    foreach ($h in $hubs) { $h | Set-CimInstance -Property @{ Enable = $false } }
+    Ok 'As portas USB não vão mais "dormir" e derrubar a impressora.'
+
+    $n = 0
+    foreach ($p in Get-Impressoras) {
+        $porta = Get-PrinterPort -Name $p.PortName
+        if ($porta.PrinterHostAddress -and (Desligar-SNMP $p.PortName)) { $n++ }
+    }
+    if ($n -gt 0) { Ok 'A impressora Wi-Fi não vai mais aparecer "offline" por engano.' }
+
+    Restart-Service Spooler -Force
+    Info ''
+    Info 'Pronto! Reinicie o computador uma vez para tudo valer.'
+}
+
+# ============================================================
+#   PROCURAR E INSTALAR
+# ============================================================
+function Procurar-Driver($modelo) {
+    if (-not $modelo) { return $null }
+    $limpo = ($modelo -replace '(?i)\b(series|printer|impressora)\b', '').Trim()
+    $ja = Get-PrinterDriver | Where-Object { $_.Name -like "*$limpo*" } | Select-Object -First 1
+    if ($ja) { return $ja.Name }
+    foreach ($nome in @($modelo, $limpo, "$limpo Series", "$limpo PCL 6", "$limpo PCL6", "$limpo PS", "$limpo Class Driver")) {
+        Add-PrinterDriver -Name $nome
+        if (Get-PrinterDriver -Name $nome) { return $nome }
+        Respirar
+    }
+    return $null
+}
+
+function Nome-Livre($nome) {
+    $final = $nome; $n = 2
+    while (Get-Printer -Name $final) { $final = "$nome ($n)"; $n++ }
+    return $final
+}
+
+function Instalar-Rede($achada) {
+    $ip = $achada.Ip
+    $nome = Nome-Livre $achada.Nome
+    Info "Instalando '$nome' (IP $ip)..."
+
+    # 1) Driver da própria Epson, se o Windows já tiver
+    $driver = Procurar-Driver $achada.Modelo
+    if ($driver -and ($achada.Portas -contains 9100)) {
+        $nomePorta = "IP_$ip"
+        if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
+        Desligar-SNMP $nomePorta | Out-Null
+        Add-Printer -Name $nome -DriverName $driver -PortName $nomePorta
+        if (Get-Printer -Name $nome) { Ok "Instalada com o driver do fabricante ($driver)."; Lembrar-MAC $nome $ip; return $nome }
+    }
+
+    # 2) Driver universal do Windows (IPP)
+    if ($achada.Portas -contains 631) {
+        Info 'Tentando o driver universal do Windows...'
+        Add-Printer -Name $nome -IppURL "http://$($ip):631/ipp/print"
+        if (Get-Printer -Name $nome) { Ok 'Instalada com o driver universal do Windows.'; Lembrar-MAC $nome $ip; return $nome }
+    }
+
+    # 3) Driver universal PCL6 (só laser; Epson jato de tinta não usa)
+    if ($achada.Portas -contains 9100 -and "$($achada.Nome) $($achada.Modelo)" -notmatch '(?i)epson') {
+        Add-PrinterDriver -Name 'Microsoft PCL6 Class Driver'
+        if (Get-PrinterDriver -Name 'Microsoft PCL6 Class Driver') {
+            $nomePorta = "IP_$ip"
+            if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
+            Desligar-SNMP $nomePorta | Out-Null
+            Add-Printer -Name $nome -DriverName 'Microsoft PCL6 Class Driver' -PortName $nomePorta
+            if (Get-Printer -Name $nome) {
+                Ok 'Instalada com o driver universal PCL6.'
+                Aviso 'Se sair impressão estranha (símbolos), instale o driver do fabricante.'
+                Lembrar-MAC $nome $ip
+                return $nome
+            }
+        }
+    }
+    return $null
+}
+
+function Instalar-USB($achada) {
+    Info 'Procurando o driver para a impressora USB...'
+    pnputil.exe /scan-devices | Out-Null
+    Start-Sleep -Seconds 3; Respirar
+    $antes = @(Get-Printer | Select-Object -ExpandProperty Name)
+    Atualizar-Drivers -SemPerguntar
+    pnputil.exe /scan-devices | Out-Null
+    Start-Sleep -Seconds 3; Respirar
+    $nova = Get-Printer | Where-Object { $antes -notcontains $_.Name -and $_.PortName -like 'USB*' } | Select-Object -First 1
+    if ($nova) { Ok "'$($nova.Name)' instalada!"; return $nova.Name }
+    if ((Get-PnpDevice -InstanceId $achada.Id).Status -eq 'OK') { Ok 'O driver foi instalado.' }
+    return $null
+}
+
+function Sem-Driver($achada) {
+    Erro 'Não encontrei um driver automático para essa impressora.'
+    $i = Escolher 'Não achei o driver sozinho. O que você quer fazer?' @(
+        'Abrir a tela "Adicionar impressora" do Windows (ele baixa o driver)',
+        'Pesquisar o driver no site do fabricante') 'Continuar'
+    if ($i -eq 0) { Start-Process 'ms-settings:printers' }
+    elseif ($i -eq 1) {
+        $termo = "driver $($achada.Nome) windows"
+        if ("$($achada.Nome)" -match '(?i)epson') { $termo += ' site:epson.com.br' }
+        Start-Process ('https://www.google.com/search?q=' + [uri]::EscapeDataString($termo))
+    }
+}
+
+function Procurar-Instalar {
+    Titulo 'Procurando impressoras disponíveis'
+    $achadas = New-Object System.Collections.ArrayList
+
+    Info 'Procurando no cabo USB...'
+    pnputil.exe /scan-devices | Out-Null
+    Start-Sleep -Seconds 2; Respirar
+    $usb = @(Get-PnpDevice -PresentOnly | Where-Object {
+        ($_.InstanceId -like 'USBPRINT\*' -or $_.Class -eq 'Printer') -and $_.Status -ne 'OK' })
+    foreach ($u in $usb) {
+        $nm = $u.FriendlyName; if (-not $nm) { $nm = 'Impressora USB sem driver' }
+        [void]$achadas.Add([pscustomobject]@{ Tipo = 'USB'; Nome = $nm; Modelo = $u.FriendlyName; Ip = $null; Portas = @(); Instalada = $false; Id = $u.InstanceId })
+    }
+
+    Info 'Procurando na rede Wi-Fi (uns 10 segundos)...'
+    $instaladas = @(Get-Printer)
+    $ipsInstalados = @($instaladas | ForEach-Object { IP-Da-Impressora $_ })
+    foreach ($r in Procurar-Rede) {
+        $modelo = Modelo-Impressora $r.Ip
+        $nm = $modelo; if (-not $nm) { $nm = "Impressora no IP $($r.Ip)" }
+        $ja = $ipsInstalados -contains $r.Ip
+        if (-not $ja -and $modelo) { $ja = [bool]($instaladas | Where-Object { $_.Name -like "*$modelo*" }) }
+        [void]$achadas.Add([pscustomobject]@{ Tipo = 'Wi-Fi'; Nome = $nm; Modelo = $modelo; Ip = $r.Ip; Portas = $r.Portas; Instalada = $ja; Id = $null })
+    }
+
+    if ($achadas.Count -eq 0) {
+        Aviso 'Não encontrei nenhuma impressora disponível.'
+        Info 'Confira se ela está ligada e conectada no MESMO Wi-Fi que este computador.'
+        return
+    }
+    Ok "Encontrei $($achadas.Count) impressora(s)."
+
+    $textos = foreach ($a in $achadas) {
+        $onde = $a.Tipo; if ($a.Ip) { $onde = "Wi-Fi, IP $($a.Ip)" }
+        $estado = 'não instalada'; if ($a.Instalada) { $estado = 'já instalada' }
+        "$($a.Nome)   ·   $onde   ·   $estado"
+    }
+    $n = Escolher 'Encontrei estas impressoras. Qual você quer instalar?' $textos 'Instalar'
+    if ($n -lt 0) { return }
+    $escolhida = $achadas[$n]
+    if ($escolhida.Instalada -and -not (Perguntar 'Essa impressora já parece estar instalada. Instalar de novo mesmo assim?')) { return }
+    if ($escolhida.Tipo -eq 'Wi-Fi' -and -not $escolhida.Modelo) {
+        $dig = (Pedir-Texto 'Não consegui ler o modelo dessa impressora. Digite o modelo (exemplo: Epson L3250):').Trim()
+        if ($dig) { $escolhida.Modelo = $dig; $escolhida.Nome = $dig }
+    }
+
+    Info ''
+    if ($escolhida.Tipo -eq 'USB') { $instalada = Instalar-USB $escolhida }
+    else { $instalada = Instalar-Rede $escolhida }
+
+    if (-not $instalada) {
+        if ($escolhida.Tipo -eq 'USB' -and (Get-PnpDevice -InstanceId $escolhida.Id).Status -eq 'OK') { return }
+        Sem-Driver $escolhida
+        return
+    }
+
+    if (Perguntar "'$instalada' foi instalada!`n`nQuer que ela seja a sua impressora principal?") {
+        Set-Content -Path $ArqPrincipal -Value $instalada
+        if (Definir-Padrao $instalada) { Ok "'$instalada' agora é a impressora padrão." }
+    }
+    if (Perguntar 'Imprimir uma página de teste?') {
+        Invoke-CimMethod -InputObject (Get-Cim $instalada) -MethodName PrintTestPage | Out-Null
+        Ok 'Página de teste enviada.'
+    }
+}
+
+# ============================================================
+#   ATUALIZAR DRIVERS (Windows Update)
+# ============================================================
+$script:BuscaWU = {
+    param($instalarIds)
+    $saida = @{ Erro = $null; Lista = @(); Resultado = $null; Reiniciar = $false }
+    try {
+        $sessao = New-Object -ComObject Microsoft.Update.Session
+        $busca = $sessao.CreateUpdateSearcher()
+        $busca.ServerSelection = 2
+        $busca.Online = $true
+        $res = $busca.Search("IsInstalled=0 and Type='Driver'")
+        $colecao = New-Object -ComObject Microsoft.Update.UpdateColl
+        foreach ($u in $res.Updates) {
+            if ("$($u.DriverClass)" -match 'Printer' -or $u.Title -match '(?i)print|impress') {
+                $saida.Lista += [pscustomobject]@{ Titulo = $u.Title; Id = $u.Identity.UpdateID }
+                if ($instalarIds -and ($instalarIds -contains $u.Identity.UpdateID)) {
+                    if (-not $u.EulaAccepted) { $u.AcceptEula() }
+                    [void]$colecao.Add($u)
+                }
+            }
+        }
+        if ($colecao.Count -gt 0) {
+            $baixar = $sessao.CreateUpdateDownloader(); $baixar.Updates = $colecao; [void]$baixar.Download()
+            $instalador = $sessao.CreateUpdateInstaller(); $instalador.Updates = $colecao
+            $r = $instalador.Install()
+            $saida.Resultado = $r.ResultCode
+            $saida.Reiniciar = $r.RebootRequired
+        }
+    } catch { $saida.Erro = $_.Exception.Message }
+    [pscustomobject]$saida
+}
+
+function Atualizar-Drivers([switch]$SemPerguntar) {
+    Titulo 'Procurando drivers de impressora no Windows Update'
+    Info 'Isso pode levar alguns minutos. Pode deixar a janela aberta.'
+    $r = Esperar-Job (Start-Job -ScriptBlock $script:BuscaWU -ArgumentList (, @()))
+    if (-not $r -or $r.Erro) { Erro 'Não consegui falar com o Windows Update. Confira a internet.'; return }
+    $lista = @($r.Lista)
+    if ($lista.Count -eq 0) { Ok 'Nenhuma atualização de impressora pendente: está tudo em dia.'; return }
+
+    foreach ($u in $lista) { Info "• $($u.Titulo)" }
+    if (-not $SemPerguntar) {
+        $nomes = ($lista | ForEach-Object { "• $($_.Titulo)" }) -join "`n"
+        if (-not (Perguntar "Encontrei estas atualizações:`n`n$nomes`n`nBaixar e instalar?")) { return }
+    }
+    Info 'Baixando e instalando...'
+    $ids = @($lista | ForEach-Object { $_.Id })
+    $r2 = Esperar-Job (Start-Job -ScriptBlock $script:BuscaWU -ArgumentList (, $ids))
+    if ($r2.Resultado -eq 2 -or $r2.Resultado -eq 3) { Ok 'Drivers atualizados!' }
+    else { Erro 'A instalação não deu certo. Tente de novo mais tarde.' }
+    if ($r2.Reiniciar) { Aviso 'Reinicie o computador para terminar.' }
+}
+
+# ============================================================
+#   MANUTENÇÃO (teste dos jatos, limpeza, alinhamento)
+# ============================================================
+$script:CodigoRaw = @'
+using System;
+using System.Runtime.InteropServices;
+public static class ImpressoraRaw {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public class DOCINFO {
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
+    }
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinter(string nome, out IntPtr h, IntPtr padrao);
+    [DllImport("winspool.drv", SetLastError = true)] static extern bool ClosePrinter(IntPtr h);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern int StartDocPrinter(IntPtr h, int nivel, [In] DOCINFO di);
+    [DllImport("winspool.drv", SetLastError = true)] static extern bool EndDocPrinter(IntPtr h);
+    [DllImport("winspool.drv", SetLastError = true)] static extern bool StartPagePrinter(IntPtr h);
+    [DllImport("winspool.drv", SetLastError = true)] static extern bool EndPagePrinter(IntPtr h);
+    [DllImport("winspool.drv", SetLastError = true)] static extern bool WritePrinter(IntPtr h, byte[] dados, int tamanho, out int escritos);
+    public static bool Enviar(string impressora, byte[] dados) {
+        IntPtr h;
+        if (!OpenPrinter(impressora, out h, IntPtr.Zero)) return false;
+        bool ok = false;
+        try {
+            DOCINFO di = new DOCINFO();
+            di.pDocName = "Manutencao da impressora";
+            di.pDataType = "RAW";
+            if (StartDocPrinter(h, 1, di) > 0) {
+                if (StartPagePrinter(h)) {
+                    int escritos;
+                    ok = WritePrinter(h, dados, dados.Length, out escritos) && escritos == dados.Length;
+                    EndPagePrinter(h);
+                }
+                EndDocPrinter(h);
+            }
+        } finally { ClosePrinter(h); }
+        return ok;
+    }
+}
+'@
+
+# Monta o comando de manutenção da Epson ("NC" = teste dos jatos, "CH" = limpeza)
+function Comando-Epson($cmd) {
+    $b = New-Object System.Collections.Generic.List[byte]
+    $b.AddRange([byte[]](0x00, 0x00, 0x00, 0x1B, 0x01))
+    $b.AddRange([Text.Encoding]::ASCII.GetBytes("@EJL 1284.4`n@EJL     `n"))
+    $b.AddRange([byte[]](0x1B, 0x40, 0x1B, 0x28, 0x52, 0x08, 0x00, 0x00))
+    $b.AddRange([Text.Encoding]::ASCII.GetBytes('REMOTE1'))
+    $b.AddRange([Text.Encoding]::ASCII.GetBytes($cmd))
+    $b.AddRange([byte[]](0x02, 0x00, 0x00, 0x00))
+    $b.AddRange([byte[]](0x1B, 0x00, 0x00, 0x00))
+    return , $b.ToArray()
+}
+
+function Enviar-Comando($p, $cmd) {
+    $dados = Comando-Epson $cmd
+    # 1º direto pelo Wi-Fi
+    $ip = IP-Da-Impressora $p
+    if ($ip) {
+        $cli = New-Object System.Net.Sockets.TcpClient
+        try {
+            $t = $cli.ConnectAsync($ip, 9100)
+            if ($t.Wait(3000) -and $cli.Connected) {
+                $s = $cli.GetStream()
+                $s.Write($dados, 0, $dados.Length)
+                $s.Flush()
+                Start-Sleep -Milliseconds 500
+                return $true
+            }
+        } catch { } finally { $cli.Close() }
+    }
+    # 2º pelo Windows (serve para USB)
+    if (-not ('ImpressoraRaw' -as [type])) { Add-Type -TypeDefinition $script:CodigoRaw }
+    if ('ImpressoraRaw' -as [type]) { return [ImpressoraRaw]::Enviar($p.Name, $dados) }
+    return $false
+}
+
+function Tem-Driver-Epson($p) { return ("$($p.DriverName)" -match '(?i)epson') }
+
+function Marca-Da-Impressora($p) {
+    $t = "$($p.Name) $($p.DriverName)"
+    if ($t -match '(?i)epson') { return 'Epson' }
+    if ($t -match '(?i)\bhp\b|hewlett|deskjet|officejet|laserjet|envy|smart tank|photosmart') { return 'HP' }
+    if ($t -match '(?i)canon|pixma|maxify|imageclass') { return 'Canon' }
+    if ($t -match '(?i)brother') { return 'Brother' }
+    if ($t -match '(?i)samsung') { return 'Samsung' }
+    if ($t -match '(?i)lexmark') { return 'Lexmark' }
+    if ($t -match '(?i)xerox') { return 'Xerox' }
+    if ($t -match '(?i)ricoh') { return 'Ricoh' }
+    if ($t -match '(?i)kyocera') { return 'Kyocera' }
+    return ''
+}
+
+function E-Laser($p) {
+    return ("$($p.Name) $($p.DriverName)" -match '(?i)laser|MFC-L|HL-L|DCP-L|ECOSYS|SL-M\d|Xpress|Phaser|imageCLASS|PCL ?6')
+}
+
+function Driver-Generico($p) {
+    return ("$($p.DriverName)" -match '(?i)Microsoft IPP|Microsoft PCL|Mopria|Generic|Genérico')
+}
+
+# Abre (ou explica) onde fica a manutenção, de acordo com a marca
+function Abrir-Tela-Fabricante($p, $tipo) {
+    $marca = Marca-Da-Impressora $p
+    $nomes = @{ teste = 'Verificação dos jatos'; limpar = 'Limpeza do cabeçote'; alinhar = 'Alinhamento do cabeçote' }
+    if ($marca -eq 'Canon') { $nomes = @{ teste = 'Verificação dos injetores'; limpar = 'Limpeza'; alinhar = 'Alinhamento do cabeçote de impressão' } }
+    $descr = @{ teste = 'o teste dos jatos'; limpar = 'a limpeza'; alinhar = 'o alinhamento' }
+    $passo = $nomes[$tipo]
+    $ip = IP-Da-Impressora $p
+
+    if ($marca -eq 'HP') {
+        $msg = "Nas impressoras HP, $($descr[$tipo]) fica em um destes lugares:`n`n" +
+            "• No aplicativo HP Smart: Configurações da impressora > Ferramentas ou Qualidade de impressão.`n" +
+            "• Na tela da própria impressora: Configurações > Ferramentas (ou Manutenção)."
+        if ($ip) {
+            if (Perguntar ($msg + "`n`nQuer que eu abra a página da impressora no navegador?`nLá, procure ""Ferramentas"" > ""Caixa de ferramentas de qualidade de impressão"".")) {
+                Start-Process "http://$ip"
+            }
+        } else { Avisar $msg }
+        return
+    }
+    if ($marca -eq 'Brother') {
+        Avisar ("Nas impressoras Brother, $($descr[$tipo]) é feito pelo painel da própria impressora:`n`n" +
+            "procure o menu ""Tinta"" ou ""Manutenção"" e escolha ""Limpeza"", ""Teste de impressão"" ou ""Alinhamento"".")
+        return
+    }
+    if (Driver-Generico $p) {
+        $msg = "'$($p.Name)' está instalada com o programa genérico do Windows, que não tem as ferramentas de manutenção.`n`n" +
+            "Você pode fazer $($descr[$tipo]) pelo painel da própria impressora (menu ""Manutenção"" ou ""Ferramentas""), " +
+            "ou instalar o programa (driver) do fabricante.`n`nQuer que eu procure o driver na internet?"
+        if (Perguntar $msg) {
+            $termo = "driver $($p.Name) windows"
+            if ($marca -eq 'Epson') { $termo += ' site:epson.com.br' }
+            Start-Process ('https://www.google.com/search?q=' + [uri]::EscapeDataString($termo))
+        }
+        return
+    }
+
+    $aba = '"Manutenção"'
+    if ($marca -ne 'Epson' -and $marca -ne 'Canon') { $aba = '"Manutenção", "Serviços" ou "Ferramentas"' }
+    Avisar ("Vou abrir a janela de configurações da impressora.`n`n" +
+        "1. Clique na aba $aba (fica no alto da janela).`n" +
+        "2. Clique em ""$passo"".`n" +
+        "3. Siga os passos que aparecerem na tela.`n`n" +
+        "Se não encontrar, procure a mesma opção no painel da própria impressora.")
+    Start-Process rundll32.exe -ArgumentList "printui.dll,PrintUIEntry /e /n `"$($p.Name)`""
+}
+
+function Desenhar-Teste($g, $largura) {
+    $g.SmoothingMode = 'AntiAlias'
+    $cores = @((Cor 40 40 40), (Cor 0 170 220), (Cor 220 0 140), (Cor 240 200 0))
+    $fonte = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $metade = [int]($largura / 2)
+    foreach ($lado in 0, 1) {
+        $x0 = 20 + $lado * $metade
+        for ($c = 0; $c -lt 4; $c++) {
+            $caneta = New-Object System.Drawing.Pen($cores[$c], 2)
+            for ($i = 0; $i -lt 9; $i++) {
+                for ($j = 0; $j -lt 6; $j++) {
+                    if ($lado -eq 1 -and (($c -eq 1 -and $i -in 2, 3, 6) -or ($c -eq 2 -and $j -in 1, 4 -and $i -ge 4))) { continue }
+                    $x = $x0 + $c * 52 + $i * 5
+                    $y = 30 + $j * 7
+                    $g.DrawLine($caneta, $x, $y, $x + 3, $y + 5)
+                }
+            }
+        }
+        if ($lado -eq 0) { $g.DrawString('Está bom: linhas completas', $fonte, (New-Object System.Drawing.SolidBrush($script:Cor.Verde)), $x0, 82) }
+        else { $g.DrawString('Precisa limpar: tem falhas', $fonte, (New-Object System.Drawing.SolidBrush($script:Cor.Vermelho)), $x0, 82) }
+    }
+}
+
+function Teste-Jatos($p) {
+    Titulo "Teste dos jatos de tinta - $($p.Name)"
+    Info 'Coloque uma folha de papel comum na impressora.'
+    $enviado = $false
+    if ((Marca-Da-Impressora $p) -eq 'Epson') {
+        Info 'Mandando o pedido de teste...'
+        $enviado = Enviar-Comando $p 'NC'
+    }
+    if ($enviado) {
+        Start-Sleep -Seconds 4; Respirar
+        if (Perguntar 'A impressora começou a imprimir a folha de teste (com várias linhas coloridas)?') {
+            Ok 'Folha de teste impressa.'
+            Avisar ("Agora olhe a folha com calma:`n`n" +
+                "• Se TODAS as linhas estiverem completas, está tudo certo!`n" +
+                "• Se faltarem pedacinhos em alguma cor, clique em ""Limpar o cabeçote"".")
+            return
+        }
+    }
+    if ((Marca-Da-Impressora $p) -eq 'Epson') { Aviso 'A impressora não aceitou o pedido direto. Vamos pelo outro caminho.' }
+    Abrir-Tela-Fabricante $p 'teste'
+}
+
+function Limpar-Cabecote($p) {
+    Titulo "Limpeza do cabeçote - $($p.Name)"
+    Info 'A limpeza gasta um pouco de tinta: faça só se o teste mostrou falhas.'
+    $enviado = $false
+    if ((Marca-Da-Impressora $p) -eq 'Epson') {
+        if (-not (Perguntar ("A limpeza gasta um pouco de tinta e leva uns 2 minutos.`n`n" +
+                "Faça só se a folha de teste mostrou falhas.`nNão desligue a impressora durante a limpeza.`n`nComeçar a limpeza?"))) { return }
+        $enviado = Enviar-Comando $p 'CH'
+    }
+    if ($enviado) {
+        Start-Sleep -Seconds 6; Respirar
+        if (Perguntar 'A impressora começou a fazer barulho (é a limpeza acontecendo)?') {
+            Ok 'Limpeza iniciada.'
+            Avisar ("Espere a impressora ficar quietinha (uns 2 minutos).`n`n" +
+                "Depois faça o ""Teste dos jatos"" de novo para conferir.`n`n" +
+                "Se continuar falhando depois de 3 limpezas, deixe a impressora descansar " +
+                "algumas horas (de preferência a noite toda) e confira se tem tinta nos tanques ou cartuchos.")
+            return
+        }
+    }
+    if ((Marca-Da-Impressora $p) -eq 'Epson') { Aviso 'A impressora não aceitou o pedido direto. Vamos pelo outro caminho.' }
+    Abrir-Tela-Fabricante $p 'limpar'
+}
+
+function Alinhar-Cabecote($p) {
+    Titulo "Alinhamento do cabeçote - $($p.Name)"
+    Info 'O alinhamento pede para você escolher os melhores desenhos de uma folha,'
+    Info 'por isso ele é feito pela ferramenta da própria impressora.'
+    Abrir-Tela-Fabricante $p 'alinhar'
+}
+
+function Manutencao {
+    $p = Escolher-Impressora 'Em qual impressora vamos fazer a manutenção?'
+    if (-not $p) { return }
+    if (E-Laser $p) {
+        Titulo "Manutenção - $($p.Name)"
+        Info 'Impressora a laser: não tem cabeçote de tinta para limpar.'
+        Avisar ("'$($p.Name)' é uma impressora a laser, que não tem cabeçote de tinta para limpar.`n`n" +
+            "Se estiver saindo com listras, manchas ou muito clara:`n" +
+            "1. Abra a tampa e retire o toner (o cartucho).`n" +
+            "2. Balance devagar de um lado para o outro, umas 5 vezes.`n" +
+            "3. Coloque de volta e feche a tampa.`n`n" +
+            "Se continuar igual, pode ser hora de trocar o toner.")
+        return
+    }
+    $op = Escolher-Grande 'A impressão está falhando ou com listras?' 'Siga na ordem: primeiro teste, depois limpe só se precisar.' @(
+        @{ T = '1.  Testar os jatos de tinta'; S = 'Imprime uma folha de teste. Gasta pouquinha tinta.'; C = $script:Cor.Ceu;     I = '🔍'; V = 'teste' },
+        @{ T = '2.  Limpar o cabeçote';        S = 'Só se a folha de teste mostrou falhas. Gasta tinta.'; C = $script:Cor.Lavanda; I = '✨'; V = 'limpar' },
+        @{ T = '3.  Alinhar o cabeçote';       S = 'Se as letras saírem tortas, borradas ou duplicadas.'; C = $script:Cor.Pessego; I = '📐'; V = 'alinhar' }
+    ) -Desenho { param($g, $w) Desenhar-Teste $g $w }
+    switch ($op) {
+        'teste'   { Teste-Jatos $p }
+        'limpar'  { Limpar-Cabecote $p }
+        'alinhar' { Alinhar-Cabecote $p }
+    }
+}
+
+# ============================================================
+#   QUALIDADE DA IMPRESSÃO
+# ============================================================
+$script:NsPsf = 'http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework'
+$script:NsPsk = 'http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords'
+
+function Ler-Qualidade($p) {
+    [xml]$x = (Get-PrintConfiguration -PrinterName $p.Name).PrintTicketXML
+    if (-not $x) { return $null }
+    $ns = New-Object System.Xml.XmlNamespaceManager($x.NameTable)
+    $ns.AddNamespace('psf', $script:NsPsf)
+    foreach ($f in $x.SelectNodes('//psf:Feature', $ns)) {
+        if ($f.GetAttribute('name') -match 'PageOutputQuality$') {
+            $o = $f.SelectSingleNode('psf:Option', $ns)
+            if ($o) { return ($o.GetAttribute('name') -replace '^.*:', '') }
+        }
+    }
+    return $null
+}
+
+function Gravar-Qualidade($p, $nivel) {
+    [xml]$x = (Get-PrintConfiguration -PrinterName $p.Name).PrintTicketXML
+    if (-not $x) { return $false }
+    $ns = New-Object System.Xml.XmlNamespaceManager($x.NameTable)
+    $ns.AddNamespace('psf', $script:NsPsf)
+    $raiz = $x.DocumentElement
+    $pPsf = $raiz.GetPrefixOfNamespace($script:NsPsf); if (-not $pPsf) { $pPsf = 'psf' }
+    $pPsk = $raiz.GetPrefixOfNamespace($script:NsPsk)
+    if (-not $pPsk) { $pPsk = 'psk'; $raiz.SetAttribute('xmlns:psk', $script:NsPsk) }
+    $feat = $null
+    foreach ($f in $x.SelectNodes('//psf:Feature', $ns)) { if ($f.GetAttribute('name') -match 'PageOutputQuality$') { $feat = $f } }
+    if (-not $feat) {
+        $feat = $x.CreateElement($pPsf, 'Feature', $script:NsPsf)
+        $feat.SetAttribute('name', "$($pPsk):PageOutputQuality")
+        [void]$raiz.AppendChild($feat)
+    }
+    $opt = $feat.SelectSingleNode('psf:Option', $ns)
+    if (-not $opt) { $opt = $x.CreateElement($pPsf, 'Option', $script:NsPsf); [void]$feat.AppendChild($opt) }
+    $opt.SetAttribute('name', "$($pPsk):$nivel")
+    Set-PrintConfiguration -PrinterName $p.Name -PrintTicketXml $x.OuterXml
+    return ((Ler-Qualidade $p) -eq $nivel)
+}
+
+function Qualidade {
+    $p = Escolher-Impressora 'Para qual impressora você quer mudar a qualidade?'
+    if (-not $p) { return }
+    $atual = Ler-Qualidade $p
+    $pb = -not (Get-PrintConfiguration -PrinterName $p.Name).Color
+    $marca = @{ Draft = ''; Normal = ''; High = '' }
+    if ($atual -and $marca.ContainsKey($atual)) { $marca[$atual] = '   (escolhida agora)' }
+    $txtPB = 'Imprimir só em preto e branco'; $subPB = 'Economiza a tinta colorida. Bom para textos.'
+    if ($pb) { $txtPB = 'Voltar a imprimir colorido'; $subPB = 'Agora está imprimindo só em preto e branco.' }
+
+    $op = Escolher-Grande 'Qual qualidade de impressão você quer?' "Vale para tudo o que imprimir na '$($p.Name)'." @(
+        @{ T = "Rápida$($marca.Draft)";            S = 'Mais rápida e gasta menos tinta. Bom para rascunhos.'; C = $script:Cor.Amarelo; I = '⚡'; V = 'Draft' },
+        @{ T = "Normal$($marca.Normal)";           S = 'Para o dia a dia. Recomendada.';                        C = $script:Cor.Menta;   I = '👍'; V = 'Normal' },
+        @{ T = "Caprichada$($marca.High)";         S = 'Para fotos e trabalhos importantes. Mais lenta.';       C = $script:Cor.Lavanda; I = '🌟'; V = 'High' },
+        @{ T = $txtPB;                             S = $subPB;                                                  C = $script:Cor.Cinza;   I = '🖤'; V = 'pb' }
+    )
+    if (-not $op) { return }
+    Titulo "Qualidade da impressão - $($p.Name)"
+    if ($op -eq 'pb') {
+        Set-PrintConfiguration -PrinterName $p.Name -Color:$pb
+        $agoraPB = -not (Get-PrintConfiguration -PrinterName $p.Name).Color
+        if ($agoraPB -ne $pb) {
+            if ($agoraPB) { Ok 'Pronto! Agora vai imprimir só em preto e branco.' } else { Ok 'Pronto! Voltou a imprimir colorido.' }
+            return
+        }
+    } else {
+        $nomes = @{ Draft = 'Rápida'; Normal = 'Normal'; High = 'Caprichada' }
+        if (Gravar-Qualidade $p $op) { Ok "Pronto! A qualidade agora é ""$($nomes[$op])""."; return }
+    }
+    Aviso 'Essa impressora não deixou mudar por aqui. Vamos pela janela dela.'
+    Avisar ("Vou abrir a janela de configurações da impressora.`n`n" +
+        "Procure a opção ""Qualidade"" (na primeira aba), escolha a que quiser e clique em ""OK"".")
+    Start-Process rundll32.exe -ArgumentList "printui.dll,PrintUIEntry /e /n `"$($p.Name)`""
+}
+
+# ============================================================
+#   VIGIA EM SEGUNDO PLANO
+# ============================================================
+# Liga o vigia agora (perto do relógio), se ele ainda não estiver rodando
+function Garantir-Vigia([switch]$Boasvindas) {
+    $trava = $null
+    if ([System.Threading.Mutex]::TryOpenExisting('Global\ConsertarImpressoraVigia', [ref]$trava)) { $trava.Dispose(); return }
+    $copia = $ArqInstalado
+    Copiar-Para-Config
+    $extra = ''
+    if ($Boasvindas) { $extra = ' -Boasvindas' }
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$copia`" -Vigiar$extra"
+}
+
+function Vigia-Ligado { Test-Path -LiteralPath (Join-Path $env:SystemRoot "System32\Tasks\$NomeTarefa") }
+
+$ArqVigiaDesligado = Join-Path $PastaConfig 'vigia-desligado-pela-pessoa.txt'
+
+# Faz o programa iniciar sozinho com o Windows (perto do relógio)
+function Registrar-Inicio {
+    $destino = $ArqInstalado
+    Copiar-Para-Config
+    $usuario = "$env:USERDOMAIN\$env:USERNAME"
+    $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$destino`" -Vigiar"
+    $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $usuario
+    $gatilho.Delay = 'PT15S'
+    $quem = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Highest
+    $config = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $NomeTarefa -Action $acao -Trigger $gatilho -Principal $quem -Settings $config -Force | Out-Null
+    if (Vigia-Ligado) { Registrar 'Início automático com o Windows ligado'; return $true }
+    return $false
+}
+
+function Parar-Vigia {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*ConsertarImpressora.ps1*' -and $_.CommandLine -like '*-Vigiar*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+}
+
+function Alternar-Vigia {
+    if (Vigia-Ligado) {
+        if (-not (Perguntar ("Desligar o vigia?`n`nO programa vai parar de iniciar com o Windows e não vai mais " +
+                "cuidar da impressora sozinho."))) { return }
+        Titulo 'Desligando o vigia'
+        Stop-ScheduledTask -TaskName $NomeTarefa
+        Unregister-ScheduledTask -TaskName $NomeTarefa -Confirm:$false
+        Parar-Vigia
+        Set-Content -Path $ArqVigiaDesligado -Value (Get-Date)
+        Ok 'Vigia desligado. O programa não vai mais iniciar com o Windows.'
+        return
+    }
+    Titulo 'Ligando o vigia em segundo plano'
+    Remove-Item -Path $ArqVigiaDesligado -Force
+    if (Registrar-Inicio) {
+        Garantir-Vigia -Boasvindas
+        Ok 'Vigia ligado!'
+        Info 'Um ícone de impressora aparece perto do relógio do Windows'
+        Info '(se não aparecer, clique na setinha ^ ao lado do relógio).'
+        Info 'A cada 2 minutos ele confere as impressoras e conserta sozinho,'
+        Info 'e já começa sozinho toda vez que você ligar o computador.'
+    } else { Erro 'Não consegui ligar o vigia.' }
+}
+
+function Checar-Vigia {
+    $eventos = @()
+    if ((Get-Service Spooler).Status -ne 'Running') {
+        Start-Service Spooler
+        Start-Sleep -Seconds 3
+        $eventos += 'O serviço de impressão tinha parado e foi religado.'
+    }
+    $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+    foreach ($p in Get-Impressoras) {
+        $cim = Get-Cim $p.Name
+        if ($cim.WorkOffline) {
+            $cim | Set-CimInstance -Property @{ WorkOffline = $false }
+            $eventos += "$($p.Name) estava em modo offline e foi religada."
+        }
+        $ip = IP-Da-Impressora $p
+        if (-not $ip -or -not $temRede) { continue }
+        if (Responde $ip) {
+            $script:Sumidas.Remove($p.Name)
+            $script:Avisadas.Remove($p.Name)
+            continue
+        }
+        $ultima = $script:Sumidas[$p.Name]
+        if ($ultima -and ((Get-Date) - $ultima).TotalMinutes -lt 10) { continue }
+        $script:Sumidas[$p.Name] = Get-Date
+        $script:RedeCache = $null
+        $script:Modelos = @{}
+        $novo = Reencontrar $p
+        if ($novo -and (Trocar-IP $p $novo)) {
+            $script:Sumidas.Remove($p.Name)
+            $eventos += "$($p.Name) mudou de endereço na rede e já foi reconectada."
+        } elseif (-not $script:Avisadas.ContainsKey($p.Name)) {
+            $script:Avisadas[$p.Name] = $true
+            $eventos += "$($p.Name) não está respondendo. Ela está ligada e no Wi-Fi?"
+        }
+    }
+    return $eventos
+}
+
+function Rodar-Checagem {
+    $ev = @(Checar-Vigia)
+    if ($ev.Count -gt 0) {
+        foreach ($e in $ev) { Registrar "VIGIA: $e" }
+        $script:Icone.ShowBalloonTip(6000, 'Impressora', ($ev -join "`n"), [System.Windows.Forms.ToolTipIcon]::Info)
+    }
+    $script:Icone.Text = 'Vigia da impressora - conferido às ' + (Get-Date -Format 'HH:mm')
+    if ((Get-Date) -ge $script:ProximaBusca) {
+        $script:ProximaBusca = (Get-Date).AddHours(12)
+        $nova = Procurar-Atualizacao
+        if ($nova) { Reiniciar-Vigia-Atualizado $nova }
+    }
+}
+
+function Reiniciar-Vigia-Atualizado($nova) {
+    $script:Icone.ShowBalloonTip(6000, 'Consertar Impressora', "Atualizei para a versão $nova. ♥", [System.Windows.Forms.ToolTipIcon]::Info)
+    Start-Sleep -Seconds 3
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`" -Vigiar -Reiniciando"
+    $script:Relogio.Stop()
+    $script:Icone.Visible = $false
+    $script:Icone.Dispose()
+    try { $script:Trava.ReleaseMutex() } catch { }
+    [System.Windows.Forms.Application]::Exit()
+}
+
+function Abrir-Janela-Separada {
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script:Caminho`""
+}
+
+function Iniciar-Vigia {
+    $script:Trava = New-Object System.Threading.Mutex($false, 'Global\ConsertarImpressoraVigia')
+    $espera = 0; if ($Reiniciando) { $espera = 20000 }
+    $peguei = $false
+    try { $peguei = $script:Trava.WaitOne($espera) } catch [System.Threading.AbandonedMutexException] { $peguei = $true }
+    if (-not $peguei) { exit }
+    $script:ProximaBusca = (Get-Date).AddMinutes(3)
+
+    $script:Sumidas = @{}
+    $script:Avisadas = @{}
+
+    $script:Icone = New-Object System.Windows.Forms.NotifyIcon
+    $script:Icone.Icon = Icone-Fofo
+    $script:Icone.Text = 'Vigia da impressora'
+    $script:Icone.Visible = $true
+    if ($Boasvindas) {
+        $script:Icone.ShowBalloonTip(8000, 'Estou aqui! ♥',
+            "Continuo cuidando da impressora aqui pertinho do relógio.`nClique duas vezes em mim para abrir.",
+            [System.Windows.Forms.ToolTipIcon]::Info)
+    }
+
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+    $iAbrir    = $menu.Items.Add('Abrir Consertar Impressora')
+    $iChecar   = $menu.Items.Add('Verificar agora')
+    $iCompleto = $menu.Items.Add('Conserto completo (limpa a fila travada)')
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $iSair     = $menu.Items.Add('Fechar o programa')
+    $script:Icone.ContextMenuStrip = $menu
+
+    $iAbrir.add_Click({ Abrir-Janela-Separada })
+    $script:Icone.add_DoubleClick({ Abrir-Janela-Separada })
+    $iChecar.add_Click({
+        Rodar-Checagem
+        $script:Icone.ShowBalloonTip(3000, 'Impressora', 'Verificação feita.', [System.Windows.Forms.ToolTipIcon]::Info)
+    })
+    $iCompleto.add_Click({
+        Consertar
+        $script:Icone.ShowBalloonTip(4000, 'Impressora', 'Conserto completo feito. Mande imprimir de novo.', [System.Windows.Forms.ToolTipIcon]::Info)
+    })
+    $iSair.add_Click({
+        # Janelinha invisível só para a pergunta aparecer na frente de tudo
+        $dono = New-Object System.Windows.Forms.Form
+        $dono.TopMost = $true; $dono.ShowInTaskbar = $false
+        $dono.StartPosition = 'Manual'; $dono.Location = New-Object System.Drawing.Point(-2000, -2000)
+        $dono.Size = New-Object System.Drawing.Size(1, 1)
+        $dono.Show()
+        $resposta = [System.Windows.Forms.MessageBox]::Show($dono,
+            ("Tem certeza que quer fechar o Consertar Impressora?`n`n" +
+             "Enquanto estiver fechado, ninguém vai ficar de olho na impressora.`n" +
+             "Ele volta sozinho na próxima vez que você ligar o computador."),
+            'Fechar o programa', 'YesNo', 'Question', 'Button2')
+        $dono.Close(); $dono.Dispose()
+        if ($resposta -ne 'Yes') { return }
+
+        Registrar 'VIGIA: fechado pelo usuário'
+        # Fecha também a janela principal, se estiver aberta
+        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*ConsertarImpressora.ps1*' -and $_.CommandLine -notlike '*-Vigiar*' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        $script:Relogio.Stop()
+        $script:Icone.Visible = $false
+        $script:Icone.Dispose()
+        [System.Windows.Forms.Application]::Exit()
+    })
+
+    Registrar 'VIGIA: iniciado'
+    if (Test-Path $ArqPrincipal) {
+        $principal = (Get-Content $ArqPrincipal -Raw).Trim()
+        if ($principal) { Definir-Padrao $principal | Out-Null }
+    }
+    Rodar-Checagem
+
+    $script:Relogio = New-Object System.Windows.Forms.Timer
+    $script:Relogio.Interval = 120000
+    $script:Relogio.add_Tick({ Rodar-Checagem })
+    $script:Relogio.Start()
+
+    [System.Windows.Forms.Application]::Run()
+    exit
+}
+
+# ============================================================
+#   DESENHOS FOFOS
+# ============================================================
+function Retangulo-Redondo($x, $y, $w, $h, $r) {
+    $c = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = $r * 2
+    $c.AddArc($x, $y, $d, $d, 180, 90)
+    $c.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
+    $c.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
+    $c.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
+    $c.CloseFigure()
+    return $c
+}
+
+# Desenha a impressorinha. $humor: 'feliz', 'triste' ou 'pensando'. $e = escala
+function Desenhar-Impressora($g, $humor, $e = 1.0) {
+    $g.SmoothingMode = 'AntiAlias'
+    $traco = New-Object System.Drawing.Pen((Cor 120 96 150), (2.2 * $e))
+    $traco.LineJoin = 'Round'
+
+    # folha saindo por cima
+    $folha = Retangulo-Redondo (32 * $e) (6 * $e) (46 * $e) (34 * $e) (4 * $e)
+    $g.FillPath((New-Object System.Drawing.SolidBrush($script:Cor.Branco)), $folha)
+    $g.DrawPath($traco, $folha)
+    $linha = New-Object System.Drawing.Pen((Cor 246 180 205), (2 * $e))
+    $g.DrawLine($linha, (40 * $e), (16 * $e), (70 * $e), (16 * $e))
+    $g.DrawLine($linha, (40 * $e), (24 * $e), (62 * $e), (24 * $e))
+
+    # corpo
+    $corpo = Retangulo-Redondo (10 * $e) (30 * $e) (90 * $e) (52 * $e) (14 * $e)
+    $g.FillPath((New-Object System.Drawing.SolidBrush((Cor 214 198 246))), $corpo)
+    $g.DrawPath($traco, $corpo)
+
+    # bandeja
+    $bandeja = Retangulo-Redondo (24 * $e) (74 * $e) (62 * $e) (16 * $e) (5 * $e)
+    $g.FillPath((New-Object System.Drawing.SolidBrush($script:Cor.Branco)), $bandeja)
+    $g.DrawPath($traco, $bandeja)
+
+    # botãozinho
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush((Cor 157 226 196))), (84 * $e), (38 * $e), (8 * $e), (8 * $e))
+
+    # bochechas
+    $rosa = New-Object System.Drawing.SolidBrush((Cor 249 176 204))
+    $g.FillEllipse($rosa, (25 * $e), (56 * $e), (11 * $e), (7 * $e))
+    $g.FillEllipse($rosa, (74 * $e), (56 * $e), (11 * $e), (7 * $e))
+
+    # olhos
+    $olho = New-Object System.Drawing.SolidBrush((Cor 74 59 82))
+    if ($humor -eq 'feliz') {
+        $g.FillEllipse($olho, (36 * $e), (45 * $e), (8 * $e), (9 * $e))
+        $g.FillEllipse($olho, (66 * $e), (45 * $e), (8 * $e), (9 * $e))
+        $brilho = New-Object System.Drawing.SolidBrush($script:Cor.Branco)
+        $g.FillEllipse($brilho, (38 * $e), (46.5 * $e), (3 * $e), (3 * $e))
+        $g.FillEllipse($brilho, (68 * $e), (46.5 * $e), (3 * $e), (3 * $e))
+    } else {
+        $g.FillEllipse($olho, (37 * $e), (47 * $e), (7 * $e), (7 * $e))
+        $g.FillEllipse($olho, (66 * $e), (47 * $e), (7 * $e), (7 * $e))
+    }
+
+    # boca
+    $boca = New-Object System.Drawing.Pen((Cor 74 59 82), (2.2 * $e))
+    $boca.StartCap = 'Round'; $boca.EndCap = 'Round'
+    if ($humor -eq 'feliz')      { $g.DrawArc($boca, (47 * $e), (52 * $e), (16 * $e), (10 * $e), 10, 160) }
+    elseif ($humor -eq 'triste') {
+        $g.DrawArc($boca, (47 * $e), (60 * $e), (16 * $e), (9 * $e), 190, 160)
+        $gota = New-Object System.Drawing.SolidBrush((Cor 150 200 240))
+        $g.FillEllipse($gota, (86 * $e), (50 * $e), (7 * $e), (10 * $e))
+    } else { $g.DrawLine($boca, (49 * $e), (61 * $e), (61 * $e), (61 * $e)) }
+}
+
+function Icone-Fofo {
+    foreach ($arq in @((Join-Path (Split-Path $script:Caminho) 'icone.ico'), (Join-Path $PastaConfig 'icone.ico'))) {
+        if (Test-Path $arq) { try { return New-Object System.Drawing.Icon($arq, 32, 32) } catch { } }
+    }
+    try {
+        $bmp = New-Object System.Drawing.Bitmap(64, 64)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.TranslateTransform(4, 6)
+        Desenhar-Impressora $g 'feliz' 0.52
+        $g.Dispose()
+        return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    } catch {
+        return [System.Drawing.SystemIcons]::Application
+    }
+}
+
+# ============================================================
+#   ATUALIZAR AGORA (pelo botão)
+# ============================================================
+function Atualizar-Agora {
+    Titulo 'Procurando versão nova do programa...'
+    $nova = Procurar-Atualizacao
+    if (-not $nova) {
+        $instalada = Versao-De-Arquivo $ArqInstalado
+        if ($instalada -gt [version]$script:Versao) { $nova = $instalada }
+        else {
+            Ok "Nenhuma versão nova por enquanto. Você está com a versão $($script:Versao)."
+            Info 'Se o computador estiver sem internet, tente de novo mais tarde.'
+            return
+        }
+    }
+    Ok "Versão $nova instalada!"
+    Avisar "Atualizei o programa para a versão $nova! ♥`n`nVou reabrir a janela."
+    Parar-Vigia
+    Start-Sleep -Seconds 1
+    if (Vigia-Ligado) { Garantir-Vigia }
+    try { $script:TravaJanela.ReleaseMutex() } catch { }
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`""
+    $script:Fechando = $true
+    $script:Form.Close()
+}
+
+# ============================================================
+#   REMOVER IMPRESSORA
+# ============================================================
+function Remover-Impressora {
+    $lista = Get-Impressoras
+    if ($lista.Count -eq 0) { Avisar 'Não há nenhuma impressora instalada para remover.'; return }
+    $i = Escolher 'Qual impressora você quer remover deste computador?' ($lista | ForEach-Object { $_.Name }) 'Remover'
+    if ($i -lt 0) { return }
+    $p = $lista[$i]
+    if (-not (Perguntar ("Tem certeza que quer remover '$($p.Name)' deste computador?`n`n" +
+            "Ela vai sumir da lista de impressoras e os documentos esperando na fila dela serão cancelados.`n`n" +
+            "A impressora em si não sofre nada, e você pode instalar de novo quando quiser em ""Instalar impressora"".") -PadraoNao)) { return }
+
+    Titulo "Removendo '$($p.Name)'"
+    $nome = $p.Name
+    $porta = $p.PortName
+
+    Get-PrintJob -PrinterName $nome | Remove-PrintJob
+    Remove-Printer -Name $nome
+    if (Get-Printer -Name $nome) {
+        Info 'Ela estava ocupada. Reiniciando o serviço de impressão e tentando de novo...'
+        Stop-Service -Name Spooler -Force
+        Start-Sleep -Seconds 2; Respirar
+        Start-Service -Name Spooler
+        Start-Sleep -Seconds 3; Respirar
+        Remove-Printer -Name $nome
+    }
+    if (Get-Printer -Name $nome) {
+        Erro 'Não consegui remover essa impressora.'
+        Avisar "Não consegui remover '$nome'.`n`nReinicie o computador e tente de novo."
+        return
+    }
+    Ok "'$nome' foi removida."
+
+    # Limpa o que ficou para trás: a conexão por IP (se ninguém mais usa) e as anotações do programa
+    if ($porta -like 'IP_*' -and -not (Get-Printer | Where-Object { $_.PortName -eq $porta })) { Remove-PrinterPort -Name $porta }
+    if ((Test-Path $ArqPrincipal) -and (Get-Content $ArqPrincipal -Raw).Trim() -eq $nome) { Remove-Item $ArqPrincipal -Force }
+    if (Test-Path $ArqEnderecos) {
+        $linhas = @(Get-Content $ArqEnderecos -Encoding UTF8 | Where-Object { $_ -and ($_ -split "`t")[0] -ne $nome })
+        Set-Content -Path $ArqEnderecos -Value $linhas -Encoding UTF8
+    }
+    Avisar "Pronto! '$nome' foi removida deste computador."
+}
+
+# ============================================================
+#   JANELA PRINCIPAL
+# ============================================================
+function Clarear($c, $q) { Cor ([Math]::Max(0, $c.R - $q)) ([Math]::Max(0, $c.G - $q)) ([Math]::Max(0, $c.B - $q)) }
+
+$script:CoresBase = @{}
+
+function Bloco-De($controle) {
+    $c = $controle
+    while ($c -and -not $script:CoresBase.ContainsKey($c)) { $c = $c.Parent }
+    return $c
+}
+
+# Cria um "bloco" grande e clicável: desenho + título + explicação
+function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura, $aoClicar, [switch]$Destaque) {
+    $t = New-Object System.Windows.Forms.Panel
+    $t.Size = New-Object System.Drawing.Size($largura, $altura)
+    $t.Margin = New-Object System.Windows.Forms.Padding(0, 0, 12, 12)
+    $t.BackColor = $cor
+    $t.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $t.Tag = $valor
+    $script:CoresBase[$t] = $cor
+
+    $tamEmoji = 24; $tamTitulo = 13; if ($Destaque) { $tamEmoji = 30; $tamTitulo = 16 }
+    $ic = New-Object System.Windows.Forms.Label
+    $ic.Text = $emoji
+    $ic.Font = New-Object System.Drawing.Font('Segoe UI Emoji', $tamEmoji)
+    $ic.AutoSize = $false
+    $ic.TextAlign = 'MiddleCenter'
+    $ic.Location = New-Object System.Drawing.Point(8, 0)
+    $ic.Size = New-Object System.Drawing.Size(62, $altura)
+    $ic.BackColor = [System.Drawing.Color]::Transparent
+    $ic.ForeColor = $script:Cor.Texto
+
+    $lt = New-Object System.Windows.Forms.Label
+    $lt.Text = $titulo
+    $lt.Font = New-Object System.Drawing.Font('Segoe UI', $tamTitulo, [System.Drawing.FontStyle]::Bold)
+    $lt.ForeColor = $script:Cor.Texto
+    $lt.BackColor = [System.Drawing.Color]::Transparent
+    $lt.AutoSize = $false
+    $lt.AutoEllipsis = $true
+    $alturaTitulo = $tamTitulo * 2 + 6
+    $yTitulo = [Math]::Max(4, [int](($altura - $alturaTitulo - 40) / 2) + 2)
+    $lt.Location = New-Object System.Drawing.Point(74, $yTitulo)
+    $lt.Size = New-Object System.Drawing.Size(($largura - 84), $alturaTitulo)
+
+    $ls = New-Object System.Windows.Forms.Label
+    $ls.Text = $sub
+    $ls.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $ls.ForeColor = $script:Cor.Suave
+    $ls.BackColor = [System.Drawing.Color]::Transparent
+    $ls.AutoSize = $false
+    $ySub = $yTitulo + $alturaTitulo
+    $ls.Location = New-Object System.Drawing.Point(75, $ySub)
+    $ls.Size = New-Object System.Drawing.Size(($largura - 84), 40)
+
+    foreach ($x in @($t, $ic, $lt, $ls)) {
+        $x.Tag = $valor
+        $x.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $x.add_Click($aoClicar)
+        $x.add_MouseEnter({ $b = Bloco-De $this; if ($b) { $b.BackColor = Clarear $script:CoresBase[$b] 16 } })
+        $x.add_MouseLeave({
+            $b = Bloco-De $this
+            if ($b -and -not $b.ClientRectangle.Contains($b.PointToClient([System.Windows.Forms.Cursor]::Position))) { $b.BackColor = $script:CoresBase[$b] }
+        })
+    }
+    $t.Controls.AddRange(@($lt, $ls, $ic))
+    $pai.Controls.Add($t)
+    return $t
+}
+
+# Janelinha com opções grandes. Devolve o "V" da opção escolhida.
+function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null) {
+    if (-not $script:Form) { return $null }
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Consertar Impressora'
+    $f.StartPosition = 'CenterParent'
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:Cor.Fundo
+    $f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $f.Icon = $script:Form.Icon
+
+    $f.Controls.Add((Novo-Rotulo $titulo 24 18 15 -Negrito))
+    $f.Controls.Add((Novo-Rotulo $subtitulo 26 52 10.5 -cor $script:Cor.Suave))
+    $y = 88
+    if ($Desenho) {
+        $pb = New-Object System.Windows.Forms.PictureBox
+        $pb.Location = New-Object System.Drawing.Point(24, $y)
+        $pb.Size = New-Object System.Drawing.Size(520, 108)
+        $pb.BackColor = $script:Cor.Branco
+        $pb.Tag = $Desenho
+        $pb.add_Paint({ param($s, $ev) & $s.Tag $ev.Graphics $s.Width })
+        $f.Controls.Add($pb)
+        $y += 120
+    }
+    $fluxo = New-Object System.Windows.Forms.FlowLayoutPanel
+    $fluxo.Location = New-Object System.Drawing.Point(24, $y)
+    $altBloco = 80; if ($opcoes.Count -gt 5) { $altBloco = 66 }; if ($opcoes.Count -gt 6) { $altBloco = 58 }
+    $passo = $altBloco + 12
+    $fluxo.Size = New-Object System.Drawing.Size(536, ($opcoes.Count * $passo))
+    $fluxo.FlowDirection = 'TopDown'
+    $fluxo.WrapContents = $false
+    $f.Controls.Add($fluxo)
+    foreach ($o in $opcoes) {
+        [void](Novo-Bloco $fluxo $o.T $o.S $o.C $o.I $o.V 520 $altBloco { $j = $this.FindForm(); $j.Tag = $this.Tag; $j.DialogResult = 'OK' })
+    }
+    $y += $opcoes.Count * $passo
+
+    $cancelar = New-Object System.Windows.Forms.Button
+    $cancelar.Text = 'Voltar'
+    $cancelar.DialogResult = 'Cancel'
+    $cancelar.Location = New-Object System.Drawing.Point(424, ($y + 4))
+    $cancelar.Size = New-Object System.Drawing.Size(120, 40)
+    $cancelar.FlatStyle = 'Flat'; $cancelar.FlatAppearance.BorderSize = 0
+    $cancelar.BackColor = $script:Cor.Cinza; $cancelar.ForeColor = $script:Cor.Texto
+    $cancelar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
+    $f.Controls.Add($cancelar)
+    $f.CancelButton = $cancelar
+    $f.ClientSize = New-Object System.Drawing.Size(568, ($y + 60))
+
+    $r = $f.ShowDialog($script:Form)
+    $v = $f.Tag
+    $f.Dispose()
+    if ($r -eq 'OK') { return $v }
+    return $null
+}
+
+function Novo-Rotulo($texto, $x, $y, $tamanho = 10, [switch]$Negrito, $cor = $null) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $texto
+    $l.AutoSize = $true
+    $l.BackColor = [System.Drawing.Color]::Transparent
+    $l.Location = New-Object System.Drawing.Point($x, $y)
+    $estilo = [System.Drawing.FontStyle]::Regular
+    if ($Negrito) { $estilo = [System.Drawing.FontStyle]::Bold }
+    $l.Font = New-Object System.Drawing.Font('Segoe UI', $tamanho, $estilo)
+    if ($cor) { $l.ForeColor = $cor } else { $l.ForeColor = $script:Cor.Texto }
+    return $l
+}
+
+function Executar($acao) {
+    $script:Blocos.Enabled = $false
+    $script:Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    $script:Humor = 'pensando'; $script:Desenho.Invalidate()
+    $script:Resumo.Text = 'Estou trabalhando... só um instante.'
+    $script:Log.Clear()
+    try { & $acao } catch { Erro "Algo deu errado: $($_.Exception.Message)" }
+    finally {
+        $script:Blocos.Enabled = $true
+        $script:Form.Cursor = [System.Windows.Forms.Cursors]::Default
+        Atualizar-Painel
+    }
+}
+
+# Conserto com resposta simples no final
+function Consertar-Amigavel {
+    Consertar
+    $problemas = @()
+    foreach ($p in Get-Impressoras) {
+        $ip = IP-Da-Impressora $p
+        if ((Esta-Desconectada $p) -or ($ip -and -not (Responde $ip))) { $problemas += $p.Name }
+    }
+    if ((Get-Impressoras).Count -eq 0) {
+        Avisar 'Não encontrei nenhuma impressora instalada. Clique em "Instalar impressora".'
+    } elseif ($problemas.Count -eq 0) {
+        Avisar "Pronto! A impressora está funcionando. 😊`n`nPode mandar imprimir de novo."
+    } else {
+        Avisar ("Não consegui falar com: $($problemas -join ', ').`n`n" +
+            "Tente assim:`n" +
+            "1. Veja se a impressora está ligada.`n" +
+            "2. Veja se a luz do Wi-Fi dela está acesa.`n" +
+            "3. Desligue a impressora, espere 10 segundos e ligue de novo.`n" +
+            "4. Espere 1 minuto e clique em ""Não está imprimindo"" outra vez.")
+    }
+}
+
+function Pagina-Teste-Amigavel {
+    Pagina-Teste
+}
+
+function Mais-Opcoes {
+    $txtVigia = 'Ligar o vigia automático'; $subVigia = 'Fica de olho na impressora e conserta sozinho.'
+    if (Vigia-Ligado) { $txtVigia = 'Desligar o vigia automático'; $subVigia = 'Hoje ele está ligado, cuidando da impressora.' }
+    $op = Escolher-Grande 'Mais opções' 'Para quando precisar de algo a mais.' @(
+        @{ T = 'Escolher a impressora principal'; S = 'Ela sempre volta a ser a escolhida para imprimir.';    C = $script:Cor.Pessego; I = '⭐'; V = 'principal' },
+        @{ T = 'Ligar pelo endereço (IP)';        S = 'Para impressora Wi-Fi que vive desconectando.';      C = $script:Cor.Lavanda; I = '📶'; V = 'ip' },
+        @{ T = $txtVigia;                         S = $subVigia;                                            C = $script:Cor.Menta;   I = '👀'; V = 'vigia' },
+        @{ T = 'Atualizar os drivers';            S = 'Procura atualizações da impressora na internet.';    C = $script:Cor.Ceu;     I = '🔄'; V = 'drivers' },
+        @{ T = 'Correções permanentes';           S = 'Ajusta o Windows para não derrubar a impressora.';   C = $script:Cor.Rosa;    I = '🛠'; V = 'correcoes' },
+        @{ T = 'Abrir configurações da impressora'; S = 'A janela completa da própria impressora.';         C = $script:Cor.Cinza;   I = '⚙'; V = 'config' },
+        @{ T = 'Procurar atualização do programa'; S = "Você está com a versão $($script:Versao)."; C = $script:Cor.Ceu; I = '⬇'; V = 'atualizar' },
+        @{ T = 'Remover uma impressora';          S = 'Tira do computador uma impressora que você não usa mais.'; C = $script:Cor.Rosa; I = '🗑'; V = 'remover' }
+    )
+    switch ($op) {
+        'principal' { Escolher-Principal }
+        'ip'        { Ligar-Por-IP }
+        'vigia'     { Alternar-Vigia }
+        'drivers'   { Atualizar-Drivers }
+        'correcoes' { Correcoes-Permanentes }
+        'remover'   { Remover-Impressora }
+        'atualizar' { Atualizar-Agora }
+        'config'    {
+            $p = Escolher-Impressora 'De qual impressora?'
+            if ($p) { Start-Process rundll32.exe -ArgumentList "printui.dll,PrintUIEntry /e /n `"$($p.Name)`"" }
+        }
+    }
+}
+
+function Primeiro-Uso {
+    $marca = Join-Path $PastaConfig 'configurado.txt'
+    if (Test-Path $marca) { return }
+    Set-Content -Path $marca -Value (Get-Date)
+    if (-not (Perguntar ("Olá! Quer que eu ajuste o Windows para a impressora não desconectar mais?`n`n" +
+            "A partir de agora eu também começo junto com o computador e fico de olho na impressora, aqui pertinho do relógio.`n`n(Recomendado)"))) { return }
+    Correcoes-Permanentes
+    $lista = Get-Impressoras
+    if ($lista.Count -eq 1 -and -not (Test-Path $ArqPrincipal)) {
+        Set-Content -Path $ArqPrincipal -Value $lista[0].Name
+        Definir-Padrao $lista[0].Name | Out-Null
+    }
+    Avisar "Prontinho! Agora estou cuidando da sua impressora. 💜`n`nReinicie o computador quando puder."
+    Garantir-Vigia -Boasvindas
+}
+
+function Pilula-Estado($pilula, $faixa, $estado) {
+    if ($estado -eq 'ok') {
+        $pilula.Text = '✓ Pronta para imprimir'; $pilula.BackColor = $script:Cor.Menta; $pilula.ForeColor = $script:Cor.Verde
+        $faixa.BackColor = Cor 157 226 196
+    } elseif ($estado -eq 'ruim') {
+        $pilula.Text = '✗ Não está respondendo'; $pilula.BackColor = $script:Cor.Rosa; $pilula.ForeColor = $script:Cor.Vermelho
+        $faixa.BackColor = Cor 246 170 196
+    } else {
+        $pilula.Text = '… conferindo'; $pilula.BackColor = $script:Cor.Cinza; $pilula.ForeColor = $script:Cor.Suave
+        $faixa.BackColor = $script:Cor.Cinza
+    }
+}
+
+function Atualizar-Resumo {
+    if ($script:TotalImpressoras -eq 0) {
+        $script:Humor = 'triste'
+        $script:Resumo.Text = 'Vamos instalar sua impressora? Clique em "Instalar impressora".'
+    } elseif ($script:Pendentes.Count -gt 0 -and $script:Ruins -eq 0) {
+        $script:Humor = 'pensando'
+        $script:Resumo.Text = 'Conferindo suas impressoras...'
+    } elseif ($script:Ruins -eq 0) {
+        $script:Humor = 'feliz'
+        $script:Resumo.Text = 'Está tudo certo! Pode imprimir à vontade.'
+    } else {
+        $script:Humor = 'triste'
+        $script:Resumo.Text = 'A impressora precisa de ajuda. Clique em "Não está imprimindo".'
+    }
+    $script:Desenho.Invalidate()
+}
+
+# Chamado pelo relógio: vê quais testes de rede já terminaram
+function Conferir-Pings {
+    $faltam = New-Object System.Collections.ArrayList
+    foreach ($x in $script:Pendentes) {
+        if (-not $x.Tarefa.IsCompleted) { [void]$faltam.Add($x); continue }
+        $ok = (-not $x.Tarefa.IsFaulted) -and ($x.Tarefa.Result.Status -eq 'Success')
+        if (-not $ok -and $x.Tentativa -eq 1) {
+            # 2ª chance (às vezes a impressora estava "acordando")
+            $x.Tentativa = 2
+            $x.Tarefa = (New-Object System.Net.NetworkInformation.Ping).SendPingAsync($x.Ip, 1500)
+            [void]$faltam.Add($x)
+            continue
+        }
+        if ($ok) { Pilula-Estado $x.Pilula $x.Faixa 'ok' } else { Pilula-Estado $x.Pilula $x.Faixa 'ruim'; $script:Ruins++ }
+    }
+    $script:Pendentes = $faltam
+    if ($faltam.Count -eq 0) { $script:RelogioPing.Stop() }
+    Atualizar-Resumo
+}
+
+# Versão rápida: uma consulta só ao Windows e testes de rede em paralelo
+function Atualizar-Painel {
+    $script:RelogioPing.Stop()
+    $script:Cartoes.SuspendLayout()
+    $script:Cartoes.Controls.Clear()
+    $lista = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax|Send To|Enviar para' })
+    $portas = @{}
+    foreach ($pt in Get-CimInstance Win32_TCPIPPrinterPort) { $portas[$pt.Name] = $pt.HostAddress }
+    $script:TotalImpressoras = $lista.Count
+    $script:Ruins = 0
+    $script:Pendentes = New-Object System.Collections.ArrayList
+
+    foreach ($p in $lista) {
+        $ip = $portas[$p.PortName]
+        if (-not $ip -and $p.PortName -match '(\d{1,3}\.){3}\d{1,3}') { $ip = $Matches[0] }
+        $desligada = ($p.WorkOffline -eq $true -or $p.PrinterStatus -eq 7 -or $p.ExtendedPrinterStatus -eq 7)
+
+        # Cartão: uma informação por linha, alturas medidas pelo próprio texto
+        $c = New-Object System.Windows.Forms.Panel
+        $c.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
+        $c.BackColor = $script:Cor.Branco
+        $larguraCartao = $script:Cartoes.ClientSize.Width - 22
+        $faixa = New-Object System.Windows.Forms.Panel
+        $faixa.Location = New-Object System.Drawing.Point(0, 0)
+        $c.Controls.Add($faixa)
+
+        $y = 10
+        $nome = Novo-Rotulo $p.Name 16 $y 10.5 -Negrito
+        $nome.AutoSize = $false
+        $nome.AutoEllipsis = $true
+        $altNome = [System.Windows.Forms.TextRenderer]::MeasureText('Ag', $nome.Font).Height + 2
+        $nome.Size = New-Object System.Drawing.Size(($larguraCartao - 24), $altNome)
+        $c.Controls.Add($nome)
+        $y += $altNome + 2
+
+        if ($p.Default) {
+            $principal = Novo-Rotulo '♥ Impressora principal' 17 $y 9.5 -cor $script:Cor.Roxo
+            $c.Controls.Add($principal)
+            $y += $principal.PreferredHeight + 4
+        }
+
+        $pilula = New-Object System.Windows.Forms.Label
+        $pilula.AutoSize = $true
+        $pilula.Padding = New-Object System.Windows.Forms.Padding(8, 3, 8, 3)
+        $pilula.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+        $pilula.Text = '✓ Pronta para imprimir'
+        $pilula.Location = New-Object System.Drawing.Point(16, ($y + 2))
+        $c.Controls.Add($pilula)
+        $y += $pilula.PreferredSize.Height + 14
+
+        $c.Size = New-Object System.Drawing.Size($larguraCartao, $y)
+        $faixa.Size = New-Object System.Drawing.Size(6, $y)
+
+        $conexao = "Porta $($p.PortName)"
+        if ($p.PortName -like 'USB*') { $conexao = 'Cabo USB' }
+        elseif ($p.PortName -like 'WSD*') { $conexao = 'Wi-Fi (modo WSD, instável)' }
+        elseif ($ip) { $conexao = "Wi-Fi · IP $ip" }
+        $script:Dicas.SetToolTip($c, $conexao)
+
+        if ($desligada) { Pilula-Estado $pilula $faixa 'ruim'; $script:Ruins++ }
+        elseif ($ip) {
+            Pilula-Estado $pilula $faixa 'conferindo'
+            $tarefa = $null
+            try { $tarefa = (New-Object System.Net.NetworkInformation.Ping).SendPingAsync($ip, 1500) } catch { }
+            if ($tarefa) { [void]$script:Pendentes.Add([pscustomobject]@{ Ip = $ip; Tarefa = $tarefa; Tentativa = 1; Pilula = $pilula; Faixa = $faixa }) }
+            else { Pilula-Estado $pilula $faixa 'ruim'; $script:Ruins++ }
+        }
+        else { Pilula-Estado $pilula $faixa 'ok' }
+        $script:Cartoes.Controls.Add($c)
+    }
+
+    if ($lista.Count -eq 0) {
+        $script:Cartoes.Controls.Add((Novo-Rotulo "Nenhuma impressora instalada.`nClique em ""Instalar impressora""." 0 0 10 -cor $script:Cor.Suave))
+    }
+    $script:Cartoes.ResumeLayout()
+
+    if (Vigia-Ligado) { $script:InfoVigia.Text = '♥ Vigia ligado: estou cuidando da impressora o tempo todo' }
+    else { $script:InfoVigia.Text = '' }
+
+    Atualizar-Resumo
+    if ($script:Pendentes.Count -gt 0) { $script:RelogioPing.Start() }
+}
+
+function Abrir-Janela {
+    $criado = $false
+    $script:TravaJanela = New-Object System.Threading.Mutex($true, 'Global\ConsertarImpressoraJanela', [ref]$criado)
+    if (-not $criado) {
+        [void][System.Windows.Forms.MessageBox]::Show('O Consertar Impressora já está aberto.', 'Consertar Impressora')
+        exit
+    }
+    if (-not (Vigia-Ligado) -and -not (Test-Path $ArqVigiaDesligado)) { Registrar-Inicio | Out-Null }
+    Copiar-Para-Config
+
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $f = New-Object System.Windows.Forms.Form
+    $script:Form = $f
+    $f.Text = 'Consertar Impressora'
+    $f.ClientSize = New-Object System.Drawing.Size(940, 690)
+    $f.StartPosition = 'CenterScreen'
+    $f.FormBorderStyle = 'FixedSingle'
+    $f.MaximizeBox = $false
+    $f.BackColor = $script:Cor.Fundo
+    $f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $f.Icon = Icone-Fofo
+    $script:Dicas = New-Object System.Windows.Forms.ToolTip
+    $script:Pendentes = New-Object System.Collections.ArrayList
+    $script:RelogioPing = New-Object System.Windows.Forms.Timer
+    $script:RelogioPing.Interval = 150
+    $script:RelogioPing.add_Tick({ Conferir-Pings })
+
+    # --- Topo ---
+    $topo = New-Object System.Windows.Forms.Panel
+    $topo.Dock = 'Top'; $topo.Height = 130
+    $topo.BackColor = $script:Cor.Topo
+    $f.Controls.Add($topo)
+
+    $script:Humor = 'pensando'
+    $script:Desenho = New-Object System.Windows.Forms.PictureBox
+    $script:Desenho.Location = New-Object System.Drawing.Point(22, 12)
+    $script:Desenho.Size = New-Object System.Drawing.Size(116, 106)
+    $script:Desenho.BackColor = [System.Drawing.Color]::Transparent
+    $script:Desenho.add_Paint({ param($s, $ev) $ev.Graphics.TranslateTransform(3, 4); Desenhar-Impressora $ev.Graphics $script:Humor 1.0 })
+    $topo.Controls.Add($script:Desenho)
+
+    $topo.Controls.Add((Novo-Rotulo 'Consertar Impressora' 150 14 22 -Negrito))
+    $script:Resumo = Novo-Rotulo 'Olhando suas impressoras...' 153 60 14 -Negrito -cor $script:Cor.Roxo
+    $topo.Controls.Add($script:Resumo)
+    $script:InfoVigia = Novo-Rotulo '' 155 96 10 -cor $script:Cor.Suave
+    $script:InfoVigia.AutoSize = $false
+    $script:InfoVigia.Size = New-Object System.Drawing.Size(600, 24)
+    $topo.Controls.Add($script:InfoVigia)
+    $topo.Controls.Add((Novo-Rotulo "versão $($script:Versao)" 846 104 8.5 -cor $script:Cor.Suave))
+
+    # --- Pergunta + blocos grandes ---
+    $f.Controls.Add((Novo-Rotulo 'O que você precisa?' 22 144 14 -Negrito))
+    $script:Blocos = New-Object System.Windows.Forms.FlowLayoutPanel
+    $script:Blocos.Location = New-Object System.Drawing.Point(22, 180)
+    $script:Blocos.Size = New-Object System.Drawing.Size(612, 384)
+    $f.Controls.Add($script:Blocos)
+
+    $clique = { Executar $this.Tag }
+    [void](Novo-Bloco $script:Blocos 'Não está imprimindo' 'Clique aqui e eu conserto tudo sozinho.' $script:Cor.Menta '🖨' { Consertar-Amigavel } 600 104 $clique -Destaque)
+    [void](Novo-Bloco $script:Blocos 'Falhas ou listras' 'Teste e limpeza da cabeça de impressão.' $script:Cor.Lavanda '✨' { Manutencao } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Qualidade' 'Rápida, normal ou caprichada.' $script:Cor.Pessego '🎨' { Qualidade } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Página de teste' 'Para ver se está tudo bem.' $script:Cor.Amarelo '📄' { Pagina-Teste-Amigavel } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Instalar impressora' 'Eu encontro e instalo sozinho.' $script:Cor.Ceu '➕' { Procurar-Instalar } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Mais opções' 'Principal, vigia, drivers e outros ajustes.' $script:Cor.Cinza '⚙' { Mais-Opcoes } 600 64 $clique)
+
+    # --- Minhas impressoras ---
+    $f.Controls.Add((Novo-Rotulo 'Minhas impressoras' 654 144 14 -Negrito))
+    $script:Cartoes = New-Object System.Windows.Forms.FlowLayoutPanel
+    $script:Cartoes.Location = New-Object System.Drawing.Point(654, 180)
+    $script:Cartoes.Size = New-Object System.Drawing.Size(270, 340)
+    $script:Cartoes.FlowDirection = 'TopDown'
+    $script:Cartoes.WrapContents = $false
+    $script:Cartoes.AutoScroll = $true
+    $f.Controls.Add($script:Cartoes)
+    $atualizar = New-Object System.Windows.Forms.LinkLabel
+    $atualizar.Text = '↻ Olhar de novo'
+    $atualizar.AutoSize = $true
+    $atualizar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
+    $atualizar.Location = New-Object System.Drawing.Point(654, 530)
+    $atualizar.LinkColor = $script:Cor.Roxo
+    $atualizar.add_LinkClicked({ Atualizar-Painel })
+    $f.Controls.Add($atualizar)
+
+    # --- O que estou fazendo ---
+    $f.Controls.Add((Novo-Rotulo 'O que estou fazendo' 22 572 11 -Negrito -cor $script:Cor.Suave))
+    $moldura = New-Object System.Windows.Forms.Panel
+    $moldura.Location = New-Object System.Drawing.Point(22, 598)
+    $moldura.Size = New-Object System.Drawing.Size(902, 80)
+    $moldura.BackColor = $script:Cor.Branco
+    $moldura.Padding = New-Object System.Windows.Forms.Padding(12, 8, 6, 4)
+    $f.Controls.Add($moldura)
+    $script:Log = New-Object System.Windows.Forms.RichTextBox
+    $script:Log.Dock = 'Fill'
+    $script:Log.ReadOnly = $true
+    $script:Log.BorderStyle = 'None'
+    $script:Log.BackColor = $script:Cor.Branco
+    $script:Log.ForeColor = $script:Cor.Texto
+    $moldura.Controls.Add($script:Log)
+
+    $f.add_Shown({
+        Escrever 'Olá! Escolha acima o que você precisa. 😊' $script:Cor.Texto
+        Atualizar-Painel
+        if (-not (Test-Path (Join-Path $PastaConfig 'configurado.txt'))) { Executar { Primeiro-Uso } }
+    })
+
+    # Ao fechar a janela, o programa continua perto do relógio
+    $f.add_FormClosing({
+        if ($script:Fechando) { return }
+        if (Vigia-Ligado) { Garantir-Vigia -Boasvindas; return }
+        $marca = Join-Path $PastaConfig 'perguntou-vigia.txt'
+        if (Test-Path $marca) { return }
+        Set-Content -Path $marca -Value (Get-Date)
+        if (Perguntar ("Quer que eu continue cuidando da impressora, aqui pertinho do relógio?`n`n" +
+                "Assim eu conserto sozinho quando ela desconectar.`n`n(Recomendado)")) {
+            Alternar-Vigia
+        }
+    })
+
+    [void]$f.ShowDialog()
+    exit
+}
+
+# ============================================================
+#   INÍCIO
+# ============================================================
+if ($Vigiar) { Iniciar-Vigia }
+if ($Auto) { Consertar; exit }
+Abrir-Janela
