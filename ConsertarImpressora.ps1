@@ -1,13 +1,13 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
 
-$script:Versao = '2.3.1'
+$script:Versao = '2.4.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Os títulos das janelas não ficam mais cortados.',
-    'A instalação de impressoras agora usa também as ferramentas do próprio Windows.',
-    'Se precisar usar a tela "Adicionar impressora", eu acompanho e termino a configuração.'
+    'Novo: ver a fila de impressão e cancelar só um documento (clique no cartão da impressora).',
+    'Novo: nível de tinta nos cartões das impressoras, quando a impressora informa.',
+    'Novo em "Mais opções": últimos consertos, copiar diagnóstico e guia para fixar o endereço no roteador.'
 )
 
 # ============================================================
@@ -356,7 +356,7 @@ function Altura-Texto($texto, $fonte, $largura) {
     return [int]$tam.Height + 4
 }
 
-function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
+function Escolher($titulo, $itens, $textoBotao = 'Escolher', $textoVoltar = 'Cancelar') {
     if (-not $script:Form) { return -1 }
     $f = New-Object System.Windows.Forms.Form
     $f.Text = 'Consertar Impressora'
@@ -398,7 +398,7 @@ function Escolher($titulo, $itens, $textoBotao = 'Escolher') {
     $f.Controls.Add($ok)
 
     $cancelar = New-Object System.Windows.Forms.Button
-    $cancelar.Text = 'Cancelar'; $cancelar.DialogResult = 'Cancel'
+    $cancelar.Text = $textoVoltar; $cancelar.DialogResult = 'Cancel'
     $cancelar.Location = New-Object System.Drawing.Point(402, $yBotoes); $cancelar.Size = New-Object System.Drawing.Size(100, 40)
     $cancelar.FlatStyle = 'Flat'; $cancelar.FlatAppearance.BorderSize = 0; $cancelar.BackColor = $script:Cor.Cinza; $cancelar.ForeColor = $script:Cor.Texto
     $f.Controls.Add($cancelar)
@@ -1826,7 +1826,20 @@ function Checar-Vigia {
         $eventos += 'O serviço de impressão havia parado e foi reativado.'
     }
     $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+    $conferirTinta = $false
+    if (-not $script:ProximaTinta -or (Get-Date) -ge $script:ProximaTinta) { $conferirTinta = $true; $script:ProximaTinta = (Get-Date).AddHours(6) }
     foreach ($p in Get-Impressoras) {
+        if ($conferirTinta -and $temRede) {
+            $ipT = IP-Da-Impressora $p
+            if ($ipT) {
+                foreach ($t in @(Ler-Tintas $ipT)) {
+                    $chaveT = "tinta:$($p.Name):$($t.Cor)"
+                    if ($t.Pct -lt 15) {
+                        if (-not $script:Avisadas.ContainsKey($chaveT)) { $script:Avisadas[$chaveT] = $true; $eventos += "A tinta $($t.Cor.ToLower()) da $($p.Name) está acabando ($($t.Pct)%)." }
+                    } else { $script:Avisadas.Remove($chaveT) }
+                }
+            }
+        }
         $cim = Get-Cim $p.Name
         if ($cim.WorkOffline) {
             $cim | Set-CimInstance -Property @{ WorkOffline = $false }
@@ -2140,6 +2153,222 @@ function Mostrar-Novidades {
 }
 
 # ============================================================
+#   JANELA DE TEXTO (diagnóstico, últimos consertos, guias)
+# ============================================================
+function Mostrar-Texto($titulo, $texto, [switch]$Copiar, $rotuloLink = $null, $link = $null) {
+    if (-not $script:Form) { return }
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Consertar Impressora'
+    $f.StartPosition = 'CenterParent'
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:Cor.Fundo
+    $f.Font = Fonte $script:Tam.Corpo
+    $f.Icon = $script:Form.Icon
+
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $titulo; $l.AutoSize = $false
+    $l.Font = Fonte $script:Tam.Secao -Negrito
+    $l.ForeColor = $script:Cor.Texto
+    $alt = Altura-Texto $titulo $l.Font 600
+    $l.Location = New-Object System.Drawing.Point(18, 14); $l.Size = New-Object System.Drawing.Size(600, $alt)
+    $f.Controls.Add($l)
+
+    $caixa = New-Object System.Windows.Forms.TextBox
+    $caixa.Multiline = $true; $caixa.ReadOnly = $true; $caixa.ScrollBars = 'Vertical'; $caixa.WordWrap = $true
+    $caixa.BackColor = $script:Cor.Branco; $caixa.ForeColor = $script:Cor.Texto
+    $caixa.BorderStyle = 'FixedSingle'
+    $caixa.Font = Fonte $script:Tam.Corpo
+    $caixa.Text = ("$texto" -replace "`r?`n", "`r`n")
+    $yCaixa = 14 + $alt + 10
+    $caixa.Location = New-Object System.Drawing.Point(18, $yCaixa); $caixa.Size = New-Object System.Drawing.Size(600, 330)
+    $f.Controls.Add($caixa)
+
+    $yBotoes = $yCaixa + 330 + 14
+    $x = 18
+    if ($Copiar) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = 'Copiar'; $b.Tag = $caixa
+        $b.Location = New-Object System.Drawing.Point($x, $yBotoes); $b.Size = New-Object System.Drawing.Size(130, 40)
+        $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.BackColor = $script:Cor.Menta; $b.ForeColor = $script:Cor.Texto
+        $b.Font = Fonte $script:Tam.Corpo -Negrito
+        $b.add_Click({
+            try { [System.Windows.Forms.Clipboard]::SetText($this.Tag.Text); $this.Text = 'Copiado ✓' } catch { $this.Text = 'Não copiou' }
+        })
+        $f.Controls.Add($b)
+        $x += 142
+    }
+    if ($rotuloLink -and $link) {
+        $b2 = New-Object System.Windows.Forms.Button
+        $b2.Text = $rotuloLink; $b2.Tag = $link
+        $b2.Location = New-Object System.Drawing.Point($x, $yBotoes); $b2.Size = New-Object System.Drawing.Size(250, 40)
+        $b2.FlatStyle = 'Flat'; $b2.FlatAppearance.BorderSize = 0; $b2.BackColor = $script:Cor.Ceu; $b2.ForeColor = $script:Cor.Texto
+        $b2.add_Click({ Start-Process "$($this.Tag)" })
+        $f.Controls.Add($b2)
+    }
+    $fechar = New-Object System.Windows.Forms.Button
+    $fechar.Text = 'Fechar'; $fechar.DialogResult = 'Cancel'
+    $fechar.Location = New-Object System.Drawing.Point(498, $yBotoes); $fechar.Size = New-Object System.Drawing.Size(120, 40)
+    $fechar.FlatStyle = 'Flat'; $fechar.FlatAppearance.BorderSize = 0; $fechar.BackColor = $script:Cor.Cinza; $fechar.ForeColor = $script:Cor.Texto
+    $f.Controls.Add($fechar)
+    $f.CancelButton = $fechar
+    $f.ClientSize = New-Object System.Drawing.Size(636, ($yBotoes + 56))
+    $f.add_Shown({ param($s, $e) $s.ActiveControl = $null })
+    [void]$f.ShowDialog($script:Form)
+    $f.Dispose()
+}
+
+# ============================================================
+#   COPIAR DIAGNÓSTICO
+# ============================================================
+function Gerar-Diagnostico {
+    $l = New-Object System.Collections.Generic.List[string]
+    $l.Add('CONSERTAR IMPRESSORA - DIAGNÓSTICO')
+    $l.Add("Data: $(Get-Date -Format 'dd/MM/yyyy HH:mm')")
+    $l.Add("Versão do programa: $($script:Versao)")
+    $os = Get-CimInstance Win32_OperatingSystem
+    $l.Add("Windows: $($os.Caption) (versão $($os.Version))")
+    $l.Add("Computador: $env:COMPUTERNAME")
+    $vigia = 'não'; if (Vigia-Ligado) { $vigia = 'sim' }
+    $l.Add("Vigia ligado: $vigia")
+    $r = Situacao-Rede
+    $cabo = 'não'; if ($r.Cabo) { $cabo = 'sim' }
+    $wifi = 'desligado'; if ($r.WifiLigado) { $wifi = "ligado ($($r.NomeWifi))" }
+    $l.Add("Rede: cabo = $cabo; Wi-Fi = $wifi")
+    $l.Add("Endereços do computador: $((Meus-IPs) -join ', ')")
+    $padrao = (Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1).Name
+    $l.Add("Impressora padrão: $padrao")
+    $l.Add('')
+    $l.Add('IMPRESSORAS')
+    $lista = Get-Impressoras
+    if ($lista.Count -eq 0) { $l.Add('(nenhuma instalada)') }
+    foreach ($p in $lista) {
+        Respirar
+        $ip = IP-Da-Impressora $p
+        $rede = '-'
+        if ($ip) { if (Responde $ip) { $rede = 'responde' } else { $rede = 'NÃO responde' } }
+        $l.Add("- $($p.Name)")
+        $l.Add("    driver: $($p.DriverName)")
+        $l.Add("    conexão: $(Tipo-Conexao $p) | porta: $($p.PortName) | rede: $rede")
+        $l.Add("    situação: $($p.PrinterStatus) | documentos na fila: $($p.JobCount)")
+    }
+    $l.Add('')
+    $l.Add('ÚLTIMAS ANOTAÇÕES DO HISTÓRICO')
+    if (Test-Path $ArqHistorico) { foreach ($x in @(Get-Content $ArqHistorico -Tail 40)) { $l.Add($x) } }
+    return ($l -join "`r`n")
+}
+
+function Copiar-Diagnostico {
+    Titulo 'Preparando o diagnóstico...'
+    $texto = Gerar-Diagnostico
+    $copiou = $false
+    try { [System.Windows.Forms.Clipboard]::SetText($texto); $copiou = $true } catch { }
+    if ($copiou) { Ok 'Diagnóstico copiado. Cole onde precisar com Ctrl+V.' }
+    Mostrar-Texto ("Diagnóstico" + $(if ($copiou) { ' (já copiado: cole com Ctrl+V)' } else { '' })) $texto -Copiar
+}
+
+# ============================================================
+#   FILA DE IMPRESSÃO
+# ============================================================
+function Status-Simples($s) {
+    $t = "$s"
+    if ($t -match 'Error|Erro') { return 'com erro' }
+    if ($t -match 'Printing|Imprimindo') { return 'imprimindo' }
+    if ($t -match 'Paused|Pausad') { return 'pausado' }
+    if ($t -match 'Deleting') { return 'sendo cancelado' }
+    if ($t -match 'Offline') { return 'impressora desconectada' }
+    if ($t -match 'Blocked') { return 'bloqueado' }
+    return 'aguardando'
+}
+
+function Ver-Fila($soDe = $null) {
+    Titulo 'Fila de impressão'
+    $docs = @()
+    foreach ($p in Get-Impressoras) {
+        if ($soDe -and $p.Name -ne $soDe) { continue }
+        foreach ($j in @(Get-PrintJob -PrinterName $p.Name -ErrorAction Ignore)) { $docs += [pscustomobject]@{ Impressora = $p.Name; Doc = $j } }
+    }
+    if ($docs.Count -eq 0) {
+        Ok 'A fila está vazia.'
+        Avisar 'Não há nenhum documento esperando para imprimir.'
+        return
+    }
+    $textos = foreach ($x in $docs) {
+        $hora = ''
+        if ($x.Doc.SubmittedTime) { $hora = "  ·  enviado às $($x.Doc.SubmittedTime.ToString('HH:mm'))" }
+        "$($x.Doc.DocumentName)  ·  $($x.Impressora)  ·  $(Status-Simples $x.Doc.JobStatus)$hora"
+    }
+    $opcoes = @($textos)
+    if ($docs.Count -gt 1) { $opcoes = @(">>  Cancelar todos os documentos ($($docs.Count))") + $textos }
+    $i = Escolher 'Documentos esperando para imprimir. Qual você deseja cancelar?' $opcoes 'Cancelar documento' 'Voltar'
+    if ($i -lt 0) { return }
+    if ($docs.Count -gt 1 -and $i -eq 0) {
+        if (-not (Perguntar "Deseja cancelar todos os $($docs.Count) documentos da fila?" -PadraoNao)) { return }
+        $alvos = $docs
+    } else {
+        if ($docs.Count -gt 1) { $i-- }
+        $alvos = @($docs[$i])
+        if (-not (Perguntar "Deseja cancelar o documento ""$($alvos[0].Doc.DocumentName)""?" -PadraoNao)) { return }
+    }
+    foreach ($x in $alvos) { Remove-PrintJob -InputObject $x.Doc -ErrorAction SilentlyContinue }
+    Ok "$($alvos.Count) documento(s) cancelado(s)."
+}
+
+# ============================================================
+#   ÚLTIMOS CONSERTOS
+# ============================================================
+function Ultimos-Consertos {
+    if (-not (Test-Path $ArqHistorico)) { Avisar 'Ainda não há nada registrado.'; return }
+    $linhas = @(Get-Content $ArqHistorico -Tail 600 | Where-Object {
+        $_ -match '\s(OK|AVISO|ERRO|VIGIA): |Atualizado para|removid|Atalho removido|mudou para o IP' -and
+        $_ -notmatch 'VIGIA: iniciado|Conserto (iniciado|terminado)' } | Select-Object -Last 30)
+    if ($linhas.Count -eq 0) { Avisar 'Ainda não há nenhum conserto registrado.'; return }
+    [array]::Reverse($linhas)
+    $texto = ($linhas | ForEach-Object {
+        $t = $_ -replace '^(\d\d/\d\d)/\d{4}\s+', '$1 '
+        $t = $t -replace '\sOK: ', '  ✓ ' -replace '\sAVISO: ', '  ! ' -replace '\sERRO: ', '  ✗ ' -replace '\sVIGIA: ', '  (vigia) '
+        $t
+    }) -join "`r`n"
+    Mostrar-Texto 'Últimos consertos (do mais recente para o mais antigo)' $texto
+}
+
+# ============================================================
+#   GUIA: FIXAR O ENDEREÇO NO ROTEADOR
+# ============================================================
+function Guia-IP-Fixo {
+    $lista = @(Get-Impressoras | Where-Object { IP-Da-Impressora $_ })
+    if ($lista.Count -eq 0) {
+        Avisar 'Nenhuma impressora está ligada pelo endereço (IP). Use primeiro "Mais opções" > "Ligar pelo endereço (IP)".'
+        return
+    }
+    $p = $lista[0]
+    if ($lista.Count -gt 1) {
+        $i = Escolher 'Para qual impressora você deseja fixar o endereço?' ($lista | ForEach-Object { $_.Name })
+        if ($i -lt 0) { return }
+        $p = $lista[$i]
+    }
+    $ip = IP-Da-Impressora $p
+    $mac = Get-MAC $ip
+    if (-not $mac) { $mac = MAC-Salvo $p.Name }
+    if (-not $mac) { $mac = '(não foi possível ler; a impressora precisa estar ligada)' }
+    $roteador = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Ignore | Sort-Object RouteMetric | Select-Object -First 1).NextHop
+    $texto = "Quando o roteador troca o endereço da impressora, ela some do computador. Para isso não acontecer, " +
+        "peça ao roteador para reservar sempre o mesmo endereço para ela.`r`n`r`n" +
+        "DADOS DA IMPRESSORA ""$($p.Name)""`r`n" +
+        "•  Endereço (IP): $ip`r`n" +
+        "•  Endereço físico (MAC): $mac`r`n`r`n" +
+        "PASSO A PASSO`r`n" +
+        "1. Clique em ""Abrir a página do roteador""" + $(if ($roteador) { " (endereço $roteador)" } else { '' }) + ".`r`n" +
+        "2. Entre com o usuário e a senha do roteador. Normalmente, eles estão numa etiqueta embaixo do aparelho.`r`n" +
+        "3. Procure uma opção chamada ""DHCP"", ""Reserva de endereço"", ""Endereço reservado"" ou ""IP fixo"".`r`n" +
+        "4. Adicione uma reserva com o endereço físico (MAC) e o endereço (IP) acima.`r`n" +
+        "5. Salve as alterações.`r`n`r`n" +
+        "Se preferir, mostre estes dados a quem cuida da internet do local. O botão ""Copiar"" copia tudo."
+    $link = $null; if ($roteador) { $link = "http://$roteador" }
+    Mostrar-Texto 'Fixar o endereço da impressora no roteador' $texto -Copiar 'Abrir a página do roteador' $link
+}
+
+# ============================================================
 #   REMOVER IMPRESSORA
 # ============================================================
 function Remover-Impressora {
@@ -2223,6 +2452,134 @@ function Remover-Impressora {
 }
 
 # ============================================================
+#   NÍVEL DE TINTA (quando a impressora informa, pela rede)
+#   Fica num texto para poder rodar também em segundo plano.
+# ============================================================
+$script:CodigoTinta = @'
+function Pedido-SNMP-T([byte[]]$oid) {
+    $vb   = @(0x06, $oid.Length) + $oid + @(0x05, 0x00)
+    $vbs  = @(0x30, $vb.Count) + $vb
+    $vbl  = @(0x30, $vbs.Count) + $vbs
+    $pdu  = @(0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00) + $vbl
+    $pduT = @(0xA0, $pdu.Count) + $pdu
+    $msg  = @(0x02, 0x01, 0x00, 0x04, 0x06) + [byte[]][Text.Encoding]::ASCII.GetBytes('public') + $pduT
+    return , ([byte[]](@(0x30, $msg.Count) + $msg))
+}
+
+# Lê um valor (texto ou número) pela rede
+function Ler-SNMP-Valor($ip, [byte[]]$oid) {
+    $udp = New-Object System.Net.Sockets.UdpClient
+    $udp.Client.ReceiveTimeout = 1200
+    try {
+        $pkt = Pedido-SNMP-T $oid
+        $udp.Connect($ip, 161)
+        [void]$udp.Send($pkt, $pkt.Length)
+        $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+        $r = $udp.Receive([ref]$ep)
+        for ($i = 0; $i -le $r.Length - $oid.Length; $i++) {
+            $igual = $true
+            for ($j = 0; $j -lt $oid.Length; $j++) { if ($r[$i + $j] -ne $oid[$j]) { $igual = $false; break } }
+            if (-not $igual) { continue }
+            $k = $i + $oid.Length
+            $tipo = $r[$k]; $tam = [int]$r[$k + 1]; $k += 2
+            if ($tam -band 0x80) { $nb = $tam -band 0x7F; $tam = 0; for ($m = 0; $m -lt $nb; $m++) { $tam = ($tam * 256) + $r[$k + $m] }; $k += $nb }
+            if ($tipo -eq 0x04) { return ([Text.Encoding]::ASCII.GetString($r, $k, $tam).Trim([char]0).Trim()) }
+            if ($tipo -eq 0x02 -and $tam -gt 0) {
+                [long]$v = 0
+                for ($m = 0; $m -lt $tam; $m++) { $v = ($v * 256) + $r[$k + $m] }
+                if ($r[$k] -band 0x80) { $v -= [long][Math]::Pow(256, $tam) }
+                return $v
+            }
+            return $null
+        }
+    } catch { } finally { $udp.Close() }
+    return $null
+}
+
+# Devolve as tintas (cor e porcentagem) que a impressora informar
+function Ler-Tintas($ip) {
+    $tintas = @()
+    for ($n = 1; $n -le 8; $n++) {
+        $base = [byte[]](0x2B, 0x06, 0x01, 0x02, 0x01, 0x2B, 0x0B, 0x01, 0x01)
+        $desc = Ler-SNMP-Valor $ip ([byte[]]($base + @(0x06, 0x01, $n)))
+        if ($null -eq $desc -or "$desc" -eq '') { break }
+        $max = Ler-SNMP-Valor $ip ([byte[]]($base + @(0x08, 0x01, $n)))
+        $nivel = Ler-SNMP-Valor $ip ([byte[]]($base + @(0x09, 0x01, $n)))
+        $cor = $null
+        if ("$desc" -match '(?i)black|preto|\bbk\b') { $cor = 'Preto' }
+        elseif ("$desc" -match '(?i)cyan|ciano') { $cor = 'Ciano' }
+        elseif ("$desc" -match '(?i)magenta') { $cor = 'Magenta' }
+        elseif ("$desc" -match '(?i)yellow|amarelo') { $cor = 'Amarelo' }
+        if (-not $cor) { continue }
+        $pct = $null
+        if ($max -is [long] -and $nivel -is [long] -and $max -gt 0 -and $nivel -ge 0) { $pct = [int][Math]::Round(100.0 * $nivel / $max) }
+        if ($null -ne $pct) { $tintas += [pscustomobject]@{ Cor = $cor; Pct = [Math]::Min(100, $pct) } }
+    }
+    return , $tintas
+}
+'@
+. ([scriptblock]::Create($script:CodigoTinta))
+
+# Busca a tinta das impressoras de rede em segundo plano e mostra nos cartões
+function Carregar-Tintas {
+    $ips = @($script:CartaoPorIp.Keys)
+    if ($ips.Count -eq 0 -or $script:CargaTinta) { return }
+    if (-not $script:EspacoTinta -or $script:EspacoTinta.RunspaceStateInfo.State -ne 'Opened') {
+        $script:EspacoTinta = [runspacefactory]::CreateRunspace()
+        $script:EspacoTinta.Open()
+    }
+    $ps = [powershell]::Create()
+    $ps.Runspace = $script:EspacoTinta
+    [void]$ps.AddScript('param($ips)' + "`n" + $script:CodigoTinta + "`n" + '$r = @{}; foreach ($ip in $ips) { $r[$ip] = Ler-Tintas $ip }; $r').AddArgument($ips)
+    $script:CargaTinta = [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke() }
+    $script:RelogioTinta.Start()
+}
+
+function Conferir-Tintas {
+    if (-not $script:CargaTinta -or -not $script:CargaTinta.H.IsCompleted) { return }
+    $script:RelogioTinta.Stop()
+    $r = $null
+    try { $r = $script:CargaTinta.PS.EndInvoke($script:CargaTinta.H) | Select-Object -First 1 } catch { }
+    $script:CargaTinta.PS.Dispose(); $script:CargaTinta = $null
+    if (-not $r) { return }
+    foreach ($ip in @($r.Keys)) {
+        $alvo = $script:CartaoPorIp[$ip]
+        $tintas = @($r[$ip])
+        if ($alvo -and $tintas.Count -gt 0) { Mostrar-Tinta-No-Cartao $alvo.Cartao $alvo.Faixa $tintas }
+    }
+}
+
+function Cor-Da-Tinta($nome) {
+    switch ($nome) {
+        'Preto'   { return (Cor 70 70 70) }
+        'Ciano'   { return (Cor 0 168 214) }
+        'Magenta' { return (Cor 214 0 128) }
+        'Amarelo' { return (Cor 240 196 0) }
+    }
+    return $script:Cor.Suave
+}
+
+function Mostrar-Tinta-No-Cartao($cartao, $faixa, $tintas) {
+    $y = $cartao.Height - 6
+    $x = 16
+    $dica = @()
+    foreach ($t in $tintas) {
+        $quadrado = New-Object System.Windows.Forms.Panel
+        $quadrado.Location = New-Object System.Drawing.Point($x, ($y + 3)); $quadrado.Size = New-Object System.Drawing.Size(12, 12)
+        $quadrado.BackColor = Cor-Da-Tinta $t.Cor
+        $cartao.Controls.Add($quadrado)
+        $corTexto = $script:Cor.Suave; if ($t.Pct -lt 15) { $corTexto = $script:Cor.Vermelho }
+        $rotulo = Novo-Rotulo "$($t.Pct)%" ($x + 15) $y $script:Tam.Detalhe -cor $corTexto
+        $cartao.Controls.Add($rotulo)
+        $x += 56
+        $dica += "$($t.Cor): $($t.Pct)%"
+    }
+    $cartao.Height += 24
+    $faixa.Height = $cartao.Height
+    $script:Dicas.SetToolTip($cartao, "Tinta: $($dica -join ', ')")
+}
+
+# ============================================================
 #   JANELA PRINCIPAL
 # ============================================================
 function Clarear($c, $q) { Cor ([Math]::Max(0, $c.R - $q)) ([Math]::Max(0, $c.G - $q)) ([Math]::Max(0, $c.B - $q)) }
@@ -2245,14 +2602,16 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
     $t.Tag = $valor
     $script:CoresBase[$t] = $cor
 
-    $tamEmoji = 24; $tamTitulo = $script:Tam.Bloco; if ($Destaque) { $tamEmoji = 30; $tamTitulo = $script:Tam.Destaque }
+    $tamEmoji = 24; $tamTitulo = $script:Tam.Bloco; $largIcone = 62; $xTexto = 74
+    if ($Destaque) { $tamEmoji = 30; $tamTitulo = $script:Tam.Destaque }
+    elseif ($largura -lt 320) { $tamEmoji = 18; $tamTitulo = $script:Tam.Corpo; $largIcone = 44; $xTexto = 52 }
     $ic = New-Object System.Windows.Forms.Label
     $ic.Text = $emoji
     $ic.Font = New-Object System.Drawing.Font('Segoe UI Emoji', $tamEmoji)
     $ic.AutoSize = $false
     $ic.TextAlign = 'MiddleCenter'
     $ic.Location = New-Object System.Drawing.Point(8, 0)
-    $ic.Size = New-Object System.Drawing.Size(62, $altura)
+    $ic.Size = New-Object System.Drawing.Size($largIcone, $altura)
     $ic.BackColor = [System.Drawing.Color]::Transparent
     $ic.ForeColor = $script:Cor.Texto
 
@@ -2265,8 +2624,9 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
     $lt.AutoEllipsis = $true
     $alturaTitulo = $tamTitulo * 2 + 6
     $yTitulo = [Math]::Max(4, [int](($altura - $alturaTitulo - 40) / 2) + 2)
-    $lt.Location = New-Object System.Drawing.Point(74, $yTitulo)
-    $lt.Size = New-Object System.Drawing.Size(($largura - 84), $alturaTitulo)
+    if ($largura -lt 320 -and -not $Destaque) { $alturaTitulo = [System.Windows.Forms.TextRenderer]::MeasureText('Ag', $lt.Font).Height + 2; $yTitulo = 8 }
+    $lt.Location = New-Object System.Drawing.Point($xTexto, $yTitulo)
+    $lt.Size = New-Object System.Drawing.Size(($largura - $xTexto - 8), $alturaTitulo)
 
     $ls = New-Object System.Windows.Forms.Label
     $ls.Text = $sub
@@ -2275,8 +2635,8 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
     $ls.BackColor = [System.Drawing.Color]::Transparent
     $ls.AutoSize = $false
     $ySub = $yTitulo + $alturaTitulo
-    $ls.Location = New-Object System.Drawing.Point(75, $ySub)
-    $ls.Size = New-Object System.Drawing.Size(($largura - 84), 40)
+    $ls.Location = New-Object System.Drawing.Point(($xTexto + 1), $ySub)
+    $ls.Size = New-Object System.Drawing.Size(($largura - $xTexto - 8), [Math]::Max(20, $altura - $ySub - 4))
 
     foreach ($x in @($t, $ic, $lt, $ls)) {
         $x.Tag = $valor
@@ -2326,28 +2686,32 @@ function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null) {
     }
     $fluxo = New-Object System.Windows.Forms.FlowLayoutPanel
     $fluxo.Location = New-Object System.Drawing.Point(24, $y)
-    $altBloco = 80; if ($opcoes.Count -gt 5) { $altBloco = 66 }; if ($opcoes.Count -gt 6) { $altBloco = 58 }
+    $altBloco = 80; $largBloco = 520; $linhas = $opcoes.Count
+    if ($opcoes.Count -gt 6) { $altBloco = 76; $largBloco = 300; $linhas = [Math]::Ceiling($opcoes.Count / 2) }
+    elseif ($opcoes.Count -gt 5) { $altBloco = 66 }
     $passo = $altBloco + 12
-    $fluxo.Size = New-Object System.Drawing.Size(536, ($opcoes.Count * $passo))
-    $fluxo.FlowDirection = 'TopDown'
-    $fluxo.WrapContents = $false
+    $largFluxo = 536; if ($largBloco -eq 300) { $largFluxo = 2 * (300 + 12) }
+    $fluxo.Size = New-Object System.Drawing.Size($largFluxo, ($linhas * $passo))
+    $fluxo.FlowDirection = 'LeftToRight'
+    $fluxo.WrapContents = $true
     $f.Controls.Add($fluxo)
     foreach ($o in $opcoes) {
-        [void](Novo-Bloco $fluxo $o.T $o.S $o.C $o.I $o.V 520 $altBloco { $j = $this.FindForm(); $j.Tag = $this.Tag; $j.DialogResult = 'OK' })
+        [void](Novo-Bloco $fluxo $o.T $o.S $o.C $o.I $o.V $largBloco $altBloco { $j = $this.FindForm(); $j.Tag = $this.Tag; $j.DialogResult = 'OK' })
     }
-    $y += $opcoes.Count * $passo
+    $y += $linhas * $passo
 
     $cancelar = New-Object System.Windows.Forms.Button
     $cancelar.Text = 'Voltar'
     $cancelar.DialogResult = 'Cancel'
-    $cancelar.Location = New-Object System.Drawing.Point(424, ($y + 4))
+    $largJanela = [Math]::Max(568, 24 + $largFluxo + 12)
+    $cancelar.Location = New-Object System.Drawing.Point(($largJanela - 144), ($y + 4))
     $cancelar.Size = New-Object System.Drawing.Size(120, 40)
     $cancelar.FlatStyle = 'Flat'; $cancelar.FlatAppearance.BorderSize = 0
     $cancelar.BackColor = $script:Cor.Cinza; $cancelar.ForeColor = $script:Cor.Texto
     $cancelar.Font = Fonte $script:Tam.Corpo
     $f.Controls.Add($cancelar)
     $f.CancelButton = $cancelar
-    $f.ClientSize = New-Object System.Drawing.Size(568, ($y + 60))
+    $f.ClientSize = New-Object System.Drawing.Size($largJanela, ($y + 60))
 
     $r = $f.ShowDialog($script:Form)
     $v = $f.Tag
@@ -2429,8 +2793,12 @@ function Mais-Opcoes {
     $txtVigia = 'Ligar o vigia'; $subVigia = 'Fica de olho na impressora e conserta sozinho.'
     if (Vigia-Ligado) { $txtVigia = 'Desligar o vigia'; $subVigia = 'Hoje ele está ligado, cuidando da impressora.' }
     $op = Escolher-Grande 'Mais opções' 'Para quando você precisar de algo a mais.' @(
+        @{ T = 'Fila de impressão';               S = 'Ver o que está esperando e cancelar um documento.';  C = $script:Cor.Amarelo; I = '📋'; V = 'fila' },
+        @{ T = 'Últimos consertos';               S = 'O que o programa encontrou e consertou.';            C = $script:Cor.Menta;   I = '📖'; V = 'historico' },
         @{ T = 'Escolher a impressora principal'; S = 'Ela sempre volta a ser a escolhida para imprimir.';    C = $script:Cor.Pessego; I = '⭐'; V = 'principal' },
         @{ T = 'Ligar pelo endereço (IP)';        S = 'Para impressoras Wi-Fi que desconectam com frequência.';      C = $script:Cor.Lavanda; I = '📶'; V = 'ip' },
+        @{ T = 'Fixar o endereço no roteador';    S = 'Guia para a impressora nunca mudar de endereço.';    C = $script:Cor.Lavanda; I = '📌'; V = 'guiaip' },
+        @{ T = 'Copiar diagnóstico';              S = 'Junta as informações para pedir ajuda.';             C = $script:Cor.Ceu;     I = '🩺'; V = 'diagnostico' },
         @{ T = $txtVigia;                         S = $subVigia;                                            C = $script:Cor.Menta;   I = '👀'; V = 'vigia' },
         @{ T = 'Atualizar os drivers';            S = 'Procura atualizações da impressora na internet.';    C = $script:Cor.Ceu;     I = '🔄'; V = 'drivers' },
         @{ T = 'Correções permanentes';           S = 'Ajusta o Windows para não derrubar a impressora.';   C = $script:Cor.Rosa;    I = '🛠'; V = 'correcoes' },
@@ -2445,6 +2813,10 @@ function Mais-Opcoes {
         'drivers'   { Atualizar-Drivers }
         'correcoes' { Correcoes-Permanentes }
         'remover'   { Remover-Impressora }
+        'fila'      { Ver-Fila }
+        'historico' { Ultimos-Consertos }
+        'guiaip'    { Guia-IP-Fixo }
+        'diagnostico' { Copiar-Diagnostico }
         'atualizar' { Atualizar-Agora }
         'config'    {
             $p = Escolher-Impressora 'De qual impressora?'
@@ -2561,7 +2933,9 @@ function Atualizar-Painel {
             Select-Object Name, PortName, WorkOffline, PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, Default, DriverName)
         $portas = @{}
         foreach ($pt in Get-CimInstance Win32_TCPIPPrinterPort) { $portas[$pt.Name] = $pt.HostAddress }
-        @{ Lista = $lista; Portas = $portas }
+        $filas = @{}
+        foreach ($j in @(Get-CimInstance Win32_PrintJob)) { $n = ($j.Name -split ',')[0].Trim(); $filas[$n] = [int]$filas[$n] + 1 }
+        @{ Lista = $lista; Portas = $portas; Filas = $filas }
     })
     $script:CargaPainel = [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke() }
     $script:RelogioCarga.Start()
@@ -2574,13 +2948,14 @@ function Conferir-Carga {
     try { $r = $script:CargaPainel.PS.EndInvoke($script:CargaPainel.H) | Select-Object -First 1 } catch { }
     $script:CargaPainel.PS.Dispose()
     $script:CargaPainel = $null
-    if ($r) { Montar-Painel @($r.Lista) $r.Portas }
+    if ($r) { Montar-Painel @($r.Lista) $r.Portas $r.Filas }
     if (-not $script:PreCarregado) { $script:PreCarregado = $true; Import-Module PrintManagement -ErrorAction SilentlyContinue }
     if ($script:RecarregarPainel) { $script:RecarregarPainel = $false; Atualizar-Painel }
 }
 
-function Montar-Painel($lista, $portas) {
+function Montar-Painel($lista, $portas, $filas = @{}) {
     $script:RelogioPing.Stop()
+    $script:CartaoPorIp = @{}
     $script:Cartoes.SuspendLayout()
     $script:Cartoes.Controls.Clear()
     $script:TotalImpressoras = $lista.Count
@@ -2625,6 +3000,20 @@ function Montar-Painel($lista, $portas) {
         $c.Controls.Add($pilula)
         $y += $pilula.PreferredSize.Height + 14
 
+        $naFila = [int]$filas[$p.Name]
+        if ($naFila -gt 0) {
+            $txtFila = "$naFila documento na fila"; if ($naFila -gt 1) { $txtFila = "$naFila documentos na fila" }
+            $rotFila = Novo-Rotulo "$txtFila (clique para ver)" 17 ($y - 8) $script:Tam.Detalhe -cor $script:Cor.Suave
+            $c.Controls.Add($rotFila)
+            $y += $rotFila.PreferredHeight + 6
+        }
+        # Clicar no cartão abre a fila daquela impressora
+        foreach ($x in @($c) + @($c.Controls)) {
+            $x.Tag = $p.Name
+            $x.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $x.add_Click({ $n = "$($this.Tag)" -replace "'", "''"; Executar ([scriptblock]::Create("Ver-Fila '$n'")) })
+        }
+
         $c.Size = New-Object System.Drawing.Size($larguraCartao, $y)
         $faixa.Size = New-Object System.Drawing.Size(6, $y)
 
@@ -2633,6 +3022,7 @@ function Montar-Painel($lista, $portas) {
         elseif ($p.PortName -like 'WSD*') { $conexao = 'Wi-Fi (modo WSD, instável)' }
         elseif ($ip) { $conexao = "Wi-Fi · IP $ip" }
         $script:Dicas.SetToolTip($c, $conexao)
+        if ($ip) { $script:CartaoPorIp[$ip] = [pscustomobject]@{ Cartao = $c; Faixa = $faixa } }
 
         if ($desligada) { Pilula-Estado $pilula $faixa 'ruim'; $script:Ruins++ }
         elseif ($ip) {
@@ -2656,6 +3046,7 @@ function Montar-Painel($lista, $portas) {
 
     Atualizar-Resumo
     if ($script:Pendentes.Count -gt 0) { $script:RelogioPing.Start() }
+    Carregar-Tintas
 }
 
 function Abrir-Janela {
@@ -2688,6 +3079,10 @@ function Abrir-Janela {
     $script:RelogioCarga = New-Object System.Windows.Forms.Timer
     $script:RelogioCarga.Interval = 80
     $script:RelogioCarga.add_Tick({ Conferir-Carga })
+    $script:CartaoPorIp = @{}
+    $script:RelogioTinta = New-Object System.Windows.Forms.Timer
+    $script:RelogioTinta.Interval = 200
+    $script:RelogioTinta.add_Tick({ Conferir-Tintas })
 
     # --- Topo ---
     $topo = New-Object System.Windows.Forms.Panel
