@@ -1,13 +1,13 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
 
-$script:Versao = '2.2.1'
+$script:Versao = '2.3.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'O programa não cria atalhos e apaga qualquer atalho que aparecer.',
-    'Cópias antigas do programa no computador são trocadas pela versão atual.',
-    'Letras padronizadas e textos revisados de acordo com a norma-padrão.'
+    'A instalação de impressoras agora usa também as ferramentas do próprio Windows.',
+    'Se precisar usar a tela "Adicionar impressora", eu acompanho e termino a configuração.',
+    'O programa não cria atalhos e apaga qualquer atalho que aparecer.'
 )
 
 # ============================================================
@@ -1051,16 +1051,17 @@ function Procurar-Driver($modelo) {
 function Esperar-Impressora($nome, $segundos = 40) {
     $limite = (Get-Date).AddSeconds($segundos)
     while ((Get-Date) -lt $limite) {
-        if (Get-Printer -Name $nome) { return $true }
+        if (Get-Printer -Name $nome -ErrorAction Ignore) { return $true }
         foreach ($x in 1..5) { Start-Sleep -Milliseconds 100; Respirar }
     }
-    return [bool](Get-Printer -Name $nome)
+    return [bool](Get-Printer -Name $nome -ErrorAction Ignore)
 }
 
 # Guarda o motivo técnico de uma falha (para descobrir o que deu errado)
-function Anotar-Falha($etapa) {
+function Anotar-Falha($etapa, $erros = $null) {
     $msg = $null
-    if ($Error.Count -gt 0) { $msg = $Error[0].Exception.Message }
+    if ($erros -and @($erros).Count -gt 0) { $msg = (@($erros) | ForEach-Object { $_.Exception.Message }) -join ' | ' }
+    else { $msg = 'o Windows não informou erro, mas a impressora não apareceu na lista' }
     if (-not $msg) { $msg = 'sem detalhe do Windows' }
     Registrar "FALHA ($etapa): $msg"
     Escrever "     ($($etapa): $msg)" $script:Cor.Suave
@@ -1070,6 +1071,101 @@ function Nome-Livre($nome) {
     $final = $nome; $n = 2
     while (Get-Printer -Name $final) { $final = "$nome ($n)"; $n++ }
     return $final
+}
+
+# ============================================================
+#   INSTALAR COM AS FERRAMENTAS DO WINDOWS
+#   (o mesmo mecanismo da tela "Adicionar impressora", que baixa o driver pelo Windows Update)
+# ============================================================
+function Preparar-WinRT {
+    if ($script:WinRTPronto) { return $true }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $null = [Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
+        $null = [Windows.Devices.Enumeration.DeviceInformationCollection,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
+        $null = [Windows.Devices.Enumeration.DeviceInformationKind,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
+        $null = [Windows.Devices.Enumeration.DevicePairingResult,Windows.Devices.Enumeration,ContentType=WindowsRuntime]
+        $script:AsTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+        $script:WinRTPronto = [bool]$script:AsTask
+    } catch { $script:WinRTPronto = $false; Registrar "Ferramentas do Windows indisponíveis: $($_.Exception.Message)" }
+    return $script:WinRTPronto
+}
+
+# Espera uma operação do Windows terminar, sem travar a janela
+function Esperar-WinRT($operacao, [Type]$tipo, $segundos = 30) {
+    $tarefa = $script:AsTask.MakeGenericMethod($tipo).Invoke($null, @($operacao))
+    $limite = (Get-Date).AddSeconds($segundos)
+    while (-not $tarefa.IsCompleted -and (Get-Date) -lt $limite) { Start-Sleep -Milliseconds 100; Respirar }
+    if ($tarefa.IsCompleted -and -not $tarefa.IsFaulted) { return $tarefa.Result }
+    if ($tarefa.IsFaulted) { Registrar "Ferramenta do Windows falhou: $($tarefa.Exception.InnerException.Message)" }
+    return $null
+}
+
+# Espera aparecer uma impressora que não estava na lista antes
+function Esperar-Nova-Impressora($antes, $segundos) {
+    $limite = (Get-Date).AddSeconds($segundos)
+    while ((Get-Date) -lt $limite) {
+        $nova = Get-Printer -ErrorAction Ignore | Where-Object { $antes -notcontains $_.Name -and $_.Name -notmatch $script:FiltroVirtual } | Select-Object -First 1
+        if ($nova) { return $nova }
+        foreach ($x in 1..10) { Start-Sleep -Milliseconds 100; Respirar }
+    }
+    return $null
+}
+
+# Depois que o Windows instala: troca a conexão instável (WSD) pela conexão direta, quando o driver permite
+function Finalizar-Instalacao-Windows($p, $ip) {
+    if (-not $p) { return $null }
+    Ok "O Windows instalou ""$($p.Name)"" (driver: $($p.DriverName))."
+    if ($ip -and $p.PortName -like 'WSD*' -and "$($p.DriverName)" -notmatch '(?i)IPP|Mopria') {
+        Info 'Trocando para a conexão direta pelo endereço, que é mais estável...'
+        if (Trocar-IP $p $ip) { Ok "Conexão ajustada para o endereço $ip." }
+    }
+    if ($ip) { Lembrar-MAC $p.Name $ip }
+    return $p.Name
+}
+
+# Pede ao Windows para encontrar e adicionar a impressora (pareamento automático)
+function Instalar-Pelo-Windows($achada) {
+    if (-not (Preparar-WinRT)) { return $null }
+    Info 'Pedindo ao Windows para encontrar e adicionar a impressora (pode levar até dois minutos)...'
+    $codigo = $null
+    if ("$($achada.Modelo) $($achada.Nome)" -match '([A-Za-z]{1,4}-?\d{3,5}[A-Za-z]?)') { $codigo = $Matches[1] }
+    $props = New-Object 'System.Collections.Generic.List[string]'
+    $props.Add('System.Devices.Aep.DeviceAddress'); $props.Add('System.Devices.Aep.IsPaired'); $props.Add('System.Devices.Aep.ProtocolId')
+    # Impressoras de rede anunciadas pelo modo WSD (o que a tela "Adicionar impressora" usa)
+    $aqs = 'System.Devices.Aep.ProtocolId:="{782232aa-a2f9-4993-971b-aedc551346b0}"'
+    $lista = Esperar-WinRT ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($aqs, $props,
+        [Windows.Devices.Enumeration.DeviceInformationKind]::AssociationEndpoint)) ([Windows.Devices.Enumeration.DeviceInformationCollection]) 25
+    if (-not $lista) { Info 'O Windows não encontrou impressoras pela rede.'; return $null }
+
+    $alvo = $null
+    foreach ($d in $lista) {
+        $endereco = "$($d.Properties['System.Devices.Aep.DeviceAddress'])"
+        if ($achada.Ip -and $endereco -match [regex]::Escape($achada.Ip)) { $alvo = $d; break }
+        if (-not $alvo -and $codigo -and $d.Name -match "(?i)\b$([regex]::Escape($codigo))\b") { $alvo = $d }
+    }
+    if (-not $alvo) { Info 'O Windows não encontrou esta impressora pela rede.'; return $null }
+    Info "O Windows encontrou ""$($alvo.Name)"". Adicionando..."
+    Registrar "Pareamento pelo Windows: $($alvo.Name) ($($alvo.Properties['System.Devices.Aep.DeviceAddress']))"
+
+    $antes = @(Get-Printer -ErrorAction Ignore | ForEach-Object { $_.Name })
+    if (-not $alvo.Pairing.IsPaired) {
+        $resultado = Esperar-WinRT ($alvo.Pairing.PairAsync()) ([Windows.Devices.Enumeration.DevicePairingResult]) 120
+        if ($resultado) { Registrar "Pareamento: $($resultado.Status)" }
+        if (-not $resultado -or "$($resultado.Status)" -notmatch 'Paired|AlreadyPaired') {
+            Anotar-Falha 'ferramenta do Windows' @([pscustomobject]@{ Exception = [pscustomobject]@{ Message = "o Windows respondeu: $($resultado.Status)" } })
+            return $null
+        }
+    }
+    Info 'Esperando o Windows terminar de instalar o driver...'
+    $nova = Esperar-Nova-Impressora $antes 120
+    if (-not $nova) {
+        # Já estava pareada: procura pelo modelo
+        if ($codigo) { $nova = Get-Printer -ErrorAction Ignore | Where-Object { $_.Name -match "(?i)\b$([regex]::Escape($codigo))\b" -and $antes -notcontains $_.Name } | Select-Object -First 1 }
+    }
+    if (-not $nova) { Anotar-Falha 'ferramenta do Windows' @([pscustomobject]@{ Exception = [pscustomobject]@{ Message = 'pareou, mas a impressora não apareceu na lista' } }); return $null }
+    return (Finalizar-Instalacao-Windows $nova $achada.Ip)
 }
 
 function Instalar-Rede($achada) {
@@ -1084,27 +1180,39 @@ function Instalar-Rede($achada) {
         Info "Usando o driver ""$driver""..."
         $Error.Clear()
         $nomePorta = "IP_$ip"
-        if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
+        $errosInst = @()
+        if (-not (Get-PrinterPort -Name $nomePorta -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip -ErrorVariable +errosInst }
         Desligar-SNMP $nomePorta | Out-Null
-        Add-Printer -Name $nome -DriverName $driver -PortName $nomePorta
+        Add-Printer -Name $nome -DriverName $driver -PortName $nomePorta -ErrorVariable +errosInst
         if (Esperar-Impressora $nome 15) { Ok "Instalada com o driver do fabricante ($driver)."; Lembrar-MAC $nome $ip; return $nome }
-        Anotar-Falha 'driver do fabricante'
+        Anotar-Falha 'driver do fabricante' $errosInst
     } elseif (-not $driver) {
         Info 'O driver do fabricante não está neste computador.'
+        $marcaDrv = Marca-Da-Impressora ([pscustomobject]@{ Name = "$($achada.Modelo) $($achada.Nome)"; DriverName = '' })
+        if ($marcaDrv) {
+            $daMarca = @(Get-PrinterDriver -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "(?i)$marcaDrv" } | ForEach-Object { $_.Name })
+            Registrar "Drivers $marcaDrv neste computador: $(if ($daMarca) { $daMarca -join '; ' } else { 'nenhum' })"
+        }
+    } elseif (-not ($achada.Portas -contains 9100)) {
+        Info "Achei o driver ""$driver"", mas a impressora não aceita impressão direta pela porta 9100."
     }
 
-    # 2) Driver universal do Windows (IPP): funciona com a maioria das impressoras atuais
+    # 2) Ferramentas do próprio Windows (como na tela "Adicionar impressora")
+    $peloWindows = Instalar-Pelo-Windows $achada
+    if ($peloWindows) { return $peloWindows }
+
+    # 3) Driver universal do Windows (IPP): funciona com a maioria das impressoras atuais
     if ($achada.Portas -contains 631) {
         Info 'Tentando o driver universal do Windows (pode levar até um minuto)...'
         foreach ($url in @("http://$($ip):631/ipp/print", "http://$($ip):631/ipp", "http://$($ip):631/ipp/printer")) {
-            $Error.Clear()
-            Add-Printer -Name $nome -IppURL $url
-            if (Esperar-Impressora $nome 40) { Ok 'Instalada com o driver universal do Windows.'; Lembrar-MAC $nome $ip; return $nome }
-            Anotar-Falha "driver universal ($url)"
+            $errosIpp = @()
+            Add-Printer -Name $nome -IppURL $url -ErrorVariable +errosIpp
+            if (Esperar-Impressora $nome 25) { Ok 'Instalada com o driver universal do Windows.'; Lembrar-MAC $nome $ip; return $nome }
+            Anotar-Falha "driver universal ($url)" $errosIpp
         }
     }
 
-    # 3) Driver universal PCL6 (só laser; Epson jato de tinta não usa)
+    # 4) Driver universal PCL6 (só laser; Epson jato de tinta não usa)
     if ($achada.Portas -contains 9100 -and "$($achada.Nome) $($achada.Modelo)" -notmatch '(?i)epson') {
         $Error.Clear()
         Add-PrinterDriver -Name 'Microsoft PCL6 Class Driver'
@@ -1140,11 +1248,32 @@ function Instalar-USB($achada) {
 }
 
 function Sem-Driver($achada) {
-    Erro 'Não foi encontrado um driver para esta impressora.'
-    $i = Escolher 'Não foi possível encontrar o driver. O que você deseja fazer?' @(
-        'Abrir a tela "Adicionar impressora" do Windows (o Windows baixa o driver)',
+    Erro 'Não foi possível instalar automaticamente.'
+    $i = Escolher 'Não foi possível instalar sozinho. O que você deseja fazer?' @(
+        'Usar a tela "Adicionar impressora" do Windows (eu acompanho e termino a configuração)',
         'Pesquisar o driver no site do fabricante') 'Continuar'
-    if ($i -eq 0) { Start-Process 'ms-settings:printers' }
+    if ($i -eq 0) {
+        $antes = @(Get-Printer -ErrorAction Ignore | ForEach-Object { $_.Name })
+        Start-Process 'ms-settings:printers'
+        Avisar ("Vou abrir a tela de impressoras do Windows.`n`n" +
+            "1. Clique em ""Adicionar dispositivo"".`n" +
+            "2. Quando a impressora aparecer, clique em ""Adicionar dispositivo"" ao lado dela.`n" +
+            "3. Aguarde o Windows terminar.`n`n" +
+            "Pode deixar esta janela aberta: quando a impressora aparecer, eu termino a configuração.")
+        Titulo 'Aguardando a impressora ser adicionada pela tela do Windows...'
+        Info 'Você tem até cinco minutos. Pode usar a tela do Windows normalmente.'
+        $nova = Esperar-Nova-Impressora $antes 300
+        if (-not $nova) { Aviso 'Nenhuma impressora nova apareceu. Se precisar, clique novamente em "Instalar impressora".'; return }
+        $nome = Finalizar-Instalacao-Windows $nova $achada.Ip
+        if ($nome -and (Perguntar """$nome"" foi instalada.`n`nDeseja que ela seja a sua impressora principal?")) {
+            Set-Content -Path $ArqPrincipal -Value $nome
+            if (Definir-Padrao $nome) { Ok """$nome"" agora é a impressora padrão." }
+        }
+        if ($nome -and (Perguntar 'Deseja imprimir uma página de teste?')) {
+            Invoke-CimMethod -InputObject (Get-Cim $nome) -MethodName PrintTestPage | Out-Null
+            Ok 'Página de teste enviada.'
+        }
+    }
     elseif ($i -eq 1) {
         $termo = "driver $($achada.Nome) windows"
         if ("$($achada.Nome)" -match '(?i)epson') { $termo += ' site:epson.com.br' }
