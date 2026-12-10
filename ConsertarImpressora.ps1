@@ -1,11 +1,13 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando)
 
-$script:Versao = '1.9.8'
+$script:Versao = '2.1.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Agora eu procuro atualizações a cada 30 minutos.'
+    'Agora apareço com meu nome e minha impressorinha no Gerenciador de Tarefas.',
+    'Abro mais rápido e não travo enquanto trabalho.',
+    'Agora dá para remover todas as impressoras de uma vez.'
 )
 
 # ============================================================
@@ -56,7 +58,20 @@ $script:ChaveModulo   = 'sR66HHwOpMBvdLro1dh2jQeRXzm31IVUYTVi3RL2uJEXvGqKpIvIScO
 $script:ChaveExpoente = 'AQAB'
 
 # Só administradores podem mexer na pasta do programa (o vigia roda como administrador)
+function Pasta-Esta-Protegida {
+    try {
+        $regras = [System.IO.Directory]::GetAccessControl($PastaConfig).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+        $escrita = [System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
+        foreach ($r in $regras) {
+            $sid = $r.IdentityReference.Value
+            if ($r.AccessControlType -eq 'Allow' -and $sid -notin 'S-1-5-32-544', 'S-1-5-18' -and ($r.FileSystemRights -band $escrita)) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+
 function Proteger-Pasta {
+    if (Pasta-Esta-Protegida) { return }
     icacls.exe "$PastaConfig" /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q | Out-Null
     icacls.exe "$PastaConfig\*" /reset /T /C /Q | Out-Null
 }
@@ -79,13 +94,31 @@ function Copiar-Para-Config {
     if (Test-Path $ico) { Copy-Item -Path $ico -Destination $PastaConfig -Force }
 }
 
+$script:ExePrograma = Join-Path $PastaConfig 'Consertar Impressora.exe'
+
+# Abre o programa (janela, vigia...) pelo "Consertar Impressora.exe", que aparece com nome e ícone próprios
+function Iniciar-Programa([string]$argumentos = '') {
+    if (Test-Path -LiteralPath $script:ExePrograma) {
+        if ($argumentos.Trim()) { Start-Process -FilePath $script:ExePrograma -ArgumentList $argumentos.Trim() }
+        else { Start-Process -FilePath $script:ExePrograma }
+    } else {
+        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`" $argumentos"
+    }
+}
+
+# Processos do próprio programa (pelo .exe ou pelo PowerShell das versões antigas)
+function Processos-Do-Programa {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='Consertar Impressora.exe'" |
+        Where-Object { $_.ProcessId -ne $PID -and ($_.Name -eq 'Consertar Impressora.exe' -or $_.CommandLine -like '*ConsertarImpressora.ps1*') }
+}
+
 # Se já existe uma versão mais nova instalada (baixada pela atualização), passa a vez para ela
 if ($script:Caminho -ne $ArqInstalado -and (Versao-De-Arquivo $ArqInstalado) -gt [version]$script:Versao) {
     $argsNovos = ''
     if ($Auto -and -not $Vigiar) { $argsNovos = ' -Auto' }
     if ($Vigiar) { $argsNovos = ' -Vigiar' }
     if ($Boasvindas) { $argsNovos += ' -Boasvindas' }
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`"$argsNovos"
+    Iniciar-Programa $argsNovos
     exit
 }
 
@@ -106,6 +139,37 @@ function Assinatura-Valida([byte[]]$dados, [byte[]]$assinatura) {
     }
 }
 
+function Mesmos-Bytes([byte[]]$a, [byte[]]$b) {
+    if ($a.Length -ne $b.Length) { return $false }
+    $h = [System.Security.Cryptography.SHA256]::Create()
+    return ([Convert]::ToBase64String($h.ComputeHash($a)) -eq [Convert]::ToBase64String($h.ComputeHash($b)))
+}
+
+# Troca um .exe, mesmo que ele esteja aberto (o Windows deixa renomear um programa em uso)
+function Trocar-Arquivo($destino, [byte[]]$dados) {
+    if (Test-Path -LiteralPath $destino) {
+        if (Mesmos-Bytes ([IO.File]::ReadAllBytes($destino)) $dados) { return }
+        $velho = "$destino.velho"
+        Remove-Item -LiteralPath $velho -Force -ErrorAction SilentlyContinue
+        try { Remove-Item -LiteralPath $destino -Force -ErrorAction Stop } catch { Move-Item -LiteralPath $destino -Destination $velho -Force }
+    }
+    [IO.File]::WriteAllBytes($destino, $dados)
+}
+
+# Baixa o "Consertar Impressora.exe" novo, confere a assinatura e instala
+function Atualizar-Exe($web) {
+    try {
+        $quebra = '?x=' + (Get-Date).Ticks
+        $dados = $web.DownloadData("$script:EnderecoAtualizacao/Consertar%20Impressora.exe$quebra")
+        $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/Consertar%20Impressora.exe.sig$quebra")).Trim())
+        if (-not (Assinatura-Valida $dados $assinatura)) { Registrar 'ATUALIZAÇÃO DO .EXE RECUSADA: assinatura errada.'; return }
+        Trocar-Arquivo $script:ExePrograma $dados
+        # Cópia antiga que versões passadas deixavam na pasta do usuário (usada por atalhos antigos)
+        $antigo = Join-Path $env:LOCALAPPDATA 'ConsertarImpressora\programa\Consertar Impressora.exe'
+        if (Test-Path -LiteralPath $antigo) { Trocar-Arquivo $antigo $dados }
+    } catch { }
+}
+
 # Procura versão nova na internet. Devolve a versão instalada, ou $null se não houve atualização.
 function Procurar-Atualizacao {
     $script:FalhaAtualizacao = $false
@@ -118,7 +182,10 @@ function Procurar-Atualizacao {
         $instalada = Versao-De-Arquivo $ArqInstalado
         $minha = [version]$script:Versao
         if ($instalada -lt $minha) { $instalada = $minha }
-        if ($remota -le $instalada) { return $null }
+        if ($remota -le $instalada) {
+            if (-not (Test-Path -LiteralPath $script:ExePrograma)) { Atualizar-Exe $web }
+            return $null
+        }
 
         $dados = $web.DownloadData("$script:EnderecoAtualizacao/ConsertarImpressora.ps1$quebra")
         $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/ConsertarImpressora.ps1.sig$quebra")).Trim())
@@ -131,6 +198,7 @@ function Procurar-Atualizacao {
         if ((Versao-De-Arquivo $temp) -ne $remota) { Remove-Item $temp -Force; Registrar 'ATUALIZAÇÃO RECUSADA: versão diferente da anunciada.'; return $null }
         Move-Item -Path $temp -Destination $ArqInstalado -Force
         Registrar "Atualizado para a versão $remota"
+        Atualizar-Exe $web
         return $remota
     } catch {
         $script:FalhaAtualizacao = $true
@@ -264,7 +332,28 @@ function Get-Impressoras {
 }
 
 function Get-Cim($nome) {
-    Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $nome }
+    $n = $nome -replace '\\', '\\' -replace "'", "\'"
+    $r = Get-CimInstance Win32_Printer -Filter "Name='$n'"
+    if (-not $r) { $r = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $nome } }
+    return $r
+}
+
+# Executa um trabalho pesado sem congelar a janela
+function Em-Segundo-Plano([scriptblock]$bloco, $argumentos = @()) {
+    if (-not $script:Form) { return (& $bloco @argumentos) }
+    if (-not $script:EspacoTrabalho -or $script:EspacoTrabalho.RunspaceStateInfo.State -ne 'Opened') {
+        $script:EspacoTrabalho = [runspacefactory]::CreateRunspace()
+        $script:EspacoTrabalho.Open()
+    }
+    $ps = [powershell]::Create()
+    $ps.Runspace = $script:EspacoTrabalho
+    [void]$ps.AddScript($bloco.ToString())
+    foreach ($a in $argumentos) { [void]$ps.AddArgument($a) }
+    $h = $ps.BeginInvoke()
+    while (-not $h.IsCompleted) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40 }
+    $r = $ps.EndInvoke($h)
+    $ps.Dispose()
+    return $r
 }
 
 function Responde($ip) {
@@ -1414,7 +1503,7 @@ function Garantir-Vigia([switch]$Boasvindas) {
     Copiar-Para-Config
     $extra = ''
     if ($Boasvindas) { $extra = ' -Boasvindas' }
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$copia`" -Vigiar$extra"
+    Iniciar-Programa "-Vigiar$extra"
 }
 
 function Vigia-Ligado { Test-Path -LiteralPath (Join-Path $env:SystemRoot "System32\Tasks\$NomeTarefa") }
@@ -1426,7 +1515,8 @@ function Registrar-Inicio {
     $destino = $ArqInstalado
     Copiar-Para-Config
     $usuario = "$env:USERDOMAIN\$env:USERNAME"
-    $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$destino`" -Vigiar"
+    if (Test-Path -LiteralPath $script:ExePrograma) { $acao = New-ScheduledTaskAction -Execute $script:ExePrograma -Argument '-Vigiar' }
+    else { $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$destino`" -Vigiar" }
     $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $usuario
     $gatilho.Delay = 'PT15S'
     $quem = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Highest
@@ -1437,9 +1527,14 @@ function Registrar-Inicio {
 }
 
 function Parar-Vigia {
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*ConsertarImpressora.ps1*' -and $_.CommandLine -like '*-Vigiar*' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Processos-Do-Programa | Where-Object { $_.CommandLine -like '*-Vigiar*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+}
+
+# Quem instalou uma versão antiga tem o início com o Windows apontando para o PowerShell: passa para o .exe
+function Corrigir-Inicio {
+    if (-not (Vigia-Ligado) -or -not (Test-Path -LiteralPath $script:ExePrograma)) { return }
+    $tarefa = Join-Path $env:SystemRoot "System32\Tasks\$NomeTarefa"
+    if ((Get-Content -LiteralPath $tarefa -Raw) -notmatch 'Consertar Impressora\.exe') { Registrar-Inicio | Out-Null }
 }
 
 function Alternar-Vigia {
@@ -1531,7 +1626,7 @@ function Rodar-Checagem {
 }
 
 function Reiniciar-Vigia-Atualizado($nova) {
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`" -Vigiar -Reiniciando"
+    Iniciar-Programa '-Vigiar -Reiniciando'
     $script:Relogio.Stop()
     if ($script:RelogioAtualizacao) { $script:RelogioAtualizacao.Stop() }
     $script:Icone.Visible = $false
@@ -1541,7 +1636,7 @@ function Reiniciar-Vigia-Atualizado($nova) {
 }
 
 function Abrir-Janela-Separada {
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script:Caminho`""
+    Iniciar-Programa
 }
 
 function Iniciar-Vigia {
@@ -1553,6 +1648,7 @@ function Iniciar-Vigia {
 
     $script:Sumidas = @{}
     $script:Avisadas = @{}
+    Corrigir-Inicio
 
     $script:Icone = New-Object System.Windows.Forms.NotifyIcon
     $script:Icone.Icon = Icone-Fofo
@@ -1611,9 +1707,7 @@ function Iniciar-Vigia {
 
         Registrar 'VIGIA: fechado pelo usuário'
         # Fecha também a janela principal, se estiver aberta
-        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*ConsertarImpressora.ps1*' -and $_.CommandLine -notlike '*-Vigiar*' } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+        Processos-Do-Programa | Where-Object { $_.CommandLine -notlike '*-Vigiar*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
         $script:Relogio.Stop()
         $script:Icone.Visible = $false
         $script:Icone.Dispose()
@@ -1760,7 +1854,7 @@ function Atualizar-Agora {
     Start-Sleep -Seconds 1
     if (Vigia-Ligado) { Garantir-Vigia }
     try { $script:TravaJanela.ReleaseMutex() } catch { }
-    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`""
+    Iniciar-Programa
     $script:Fechando = $true
     $script:Form.Close()
 }
@@ -1784,42 +1878,81 @@ function Mostrar-Novidades {
 function Remover-Impressora {
     $lista = Get-Impressoras
     if ($lista.Count -eq 0) { Avisar 'Não há nenhuma impressora instalada para remover.'; return }
-    $i = Escolher 'Qual impressora você quer remover deste computador?' ($lista | ForEach-Object { $_.Name }) 'Remover'
+    $nomes = @($lista | ForEach-Object { $_.Name })
+    $opcoes = @($nomes)
+    if ($nomes.Count -gt 1) { $opcoes = @(">>  TODAS as impressoras ($($nomes.Count)) de uma vez") + $nomes }
+    $i = Escolher 'Qual impressora você quer remover deste computador?' $opcoes 'Remover'
     if ($i -lt 0) { return }
-    $p = $lista[$i]
-    if (-not (Perguntar ("Tem certeza que quer remover '$($p.Name)' deste computador?`n`n" +
+
+    if ($nomes.Count -gt 1 -and $i -eq 0) {
+        $alvos = $nomes
+        $lista = ($nomes | ForEach-Object { "•  $_" }) -join "`n"
+        $pergunta = "Tem certeza que quer remover TODAS as impressoras deste computador?`n`n$lista`n`n" +
+            "Elas vão sumir da lista de impressoras e os documentos esperando na fila serão cancelados.`n`n" +
+            "As impressoras em si não sofrem nada, e você pode instalar de novo em ""Instalar impressora""."
+    } else {
+        if ($nomes.Count -gt 1) { $i-- }
+        $alvos = @($nomes[$i])
+        $pergunta = "Tem certeza que quer remover '$($alvos[0])' deste computador?`n`n" +
             "Ela vai sumir da lista de impressoras e os documentos esperando na fila dela serão cancelados.`n`n" +
-            "A impressora em si não sofre nada, e você pode instalar de novo quando quiser em ""Instalar impressora"".") -PadraoNao)) { return }
-
-    Titulo "Removendo '$($p.Name)'"
-    $nome = $p.Name
-    $porta = $p.PortName
-
-    Get-PrintJob -PrinterName $nome | Remove-PrintJob
-    Remove-Printer -Name $nome
-    if (Get-Printer -Name $nome) {
-        Info 'Ela estava ocupada. Reiniciando o serviço de impressão e tentando de novo...'
-        Stop-Service -Name Spooler -Force
-        Start-Sleep -Seconds 2; Respirar
-        Start-Service -Name Spooler
-        Start-Sleep -Seconds 3; Respirar
-        Remove-Printer -Name $nome
+            "A impressora em si não sofre nada, e você pode instalar de novo quando quiser em ""Instalar impressora""."
     }
-    if (Get-Printer -Name $nome) {
-        Erro 'Não consegui remover essa impressora.'
-        Avisar "Não consegui remover '$nome'.`n`nReinicie o computador e tente de novo."
-        return
-    }
-    Ok "'$nome' foi removida."
+    if (-not (Perguntar $pergunta -PadraoNao)) { return }
 
-    # Limpa o que ficou para trás: a conexão por IP (se ninguém mais usa) e as anotações do programa
-    if ($porta -like 'IP_*' -and -not (Get-Printer | Where-Object { $_.PortName -eq $porta })) { Remove-PrinterPort -Name $porta }
-    if ((Test-Path $ArqPrincipal) -and (Get-Content $ArqPrincipal -Raw).Trim() -eq $nome) { Remove-Item $ArqPrincipal -Force }
-    if (Test-Path $ArqEnderecos) {
-        $linhas = @(Get-Content $ArqEnderecos -Encoding UTF8 | Where-Object { $_ -and ($_ -split "`t")[0] -ne $nome })
-        Set-Content -Path $ArqEnderecos -Value $linhas -Encoding UTF8
+    $removidas = @(); $falharam = @()
+    $n = 0
+    foreach ($nome in $alvos) {
+        $n++
+        if ($alvos.Count -gt 1) { Titulo "Removendo $n de $($alvos.Count): $nome" } else { Titulo "Removendo '$nome'" }
+        # O trabalho pesado vai para segundo plano: a janela não trava
+        $ok = Em-Segundo-Plano {
+            param($nome)
+            Get-PrintJob -PrinterName $nome -ErrorAction SilentlyContinue | Remove-PrintJob -ErrorAction SilentlyContinue
+            Remove-Printer -Name $nome -ErrorAction SilentlyContinue
+            -not (Get-Printer -Name $nome -ErrorAction SilentlyContinue)
+        } @($nome)
+        if ([bool]($ok | Select-Object -Last 1)) { Ok "'$nome' removida."; $removidas += $nome }
+        else { $falharam += $nome }
     }
-    Avisar "Pronto! '$nome' foi removida deste computador."
+
+    # Alguma ficou presa? Reinicia o serviço de impressão e tenta de novo
+    if ($falharam.Count -gt 0) {
+        Info 'Algumas estavam ocupadas. Reiniciando o serviço de impressão e tentando de novo...'
+        $resultado = Em-Segundo-Plano {
+            param($nomes)
+            Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Start-Service -Name Spooler -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 3
+            foreach ($nome in $nomes) {
+                Remove-Printer -Name $nome -ErrorAction SilentlyContinue
+                if (-not (Get-Printer -Name $nome -ErrorAction SilentlyContinue)) { $nome }
+            }
+        } @(, $falharam)
+        foreach ($nome in @($resultado)) { if ($nome) { Ok "'$nome' removida."; $removidas += $nome; $falharam = @($falharam | Where-Object { $_ -ne $nome }) } }
+    }
+    foreach ($nome in $falharam) { Erro "Não consegui remover '$nome'." }
+
+    # Limpa o que ficou para trás: conexões por IP sem uso e anotações do programa
+    if ($removidas.Count -gt 0) {
+        Em-Segundo-Plano {
+            $emUso = @(Get-Printer -ErrorAction SilentlyContinue | ForEach-Object { $_.PortName })
+            Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'IP_*' -and $emUso -notcontains $_.Name } |
+                ForEach-Object { Remove-PrinterPort -Name $_.Name -ErrorAction SilentlyContinue }
+        } | Out-Null
+        if ((Test-Path $ArqPrincipal) -and ($removidas -contains (Get-Content $ArqPrincipal -Raw).Trim())) { Remove-Item $ArqPrincipal -Force }
+        if (Test-Path $ArqEnderecos) {
+            $linhas = @(Get-Content $ArqEnderecos -Encoding UTF8 | Where-Object { $_ -and $removidas -notcontains ($_ -split "`t")[0] })
+            Set-Content -Path $ArqEnderecos -Value $linhas -Encoding UTF8
+        }
+    }
+
+    if ($falharam.Count -eq 0) {
+        if ($removidas.Count -gt 1) { Avisar "Pronto! As $($removidas.Count) impressoras foram removidas deste computador." }
+        else { Avisar "Pronto! '$($removidas[0])' foi removida deste computador." }
+    } else {
+        Avisar ("Não consegui remover: $($falharam -join ', ').`n`nReinicie o computador e tente de novo.")
+    }
 }
 
 # ============================================================
@@ -1964,13 +2097,18 @@ function Novo-Rotulo($texto, $x, $y, $tamanho = 10, [switch]$Negrito, $cor = $nu
 }
 
 function Executar($acao) {
+    if ($script:Ocupado) { return }   # já tem uma ação acontecendo
+    $script:Ocupado = $true
     $script:Blocos.Enabled = $false
+    foreach ($l in @($script:LinkVersao, $script:LinkAtualizar)) { if ($l) { $l.Enabled = $false } }
     $script:Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     $script:Humor = 'pensando'; $script:Desenho.Invalidate()
     $script:Resumo.Text = 'Estou trabalhando... só um instante.'
     $script:Log.Clear()
     try { & $acao } catch { Erro "Algo deu errado: $($_.Exception.Message)" }
     finally {
+        $script:Ocupado = $false
+        foreach ($l in @($script:LinkVersao, $script:LinkAtualizar)) { if ($l) { $l.Enabled = $true } }
         $script:Blocos.Enabled = $true
         $script:Form.Cursor = [System.Windows.Forms.Cursors]::Default
         Atualizar-Painel
@@ -2132,13 +2270,46 @@ function Conferir-Pings {
 }
 
 # Versão rápida: uma consulta só ao Windows e testes de rede em paralelo
+# Busca as impressoras em segundo plano: a janela continua respondendo enquanto isso
 function Atualizar-Painel {
+    if ($script:CargaPainel) { $script:RecarregarPainel = $true; return }
+    $script:RelogioPing.Stop()
+    if ($script:Cartoes.Controls.Count -eq 0) {
+        $script:Cartoes.Controls.Add((Novo-Rotulo 'Procurando suas impressoras...' 0 0 10 -cor $script:Cor.Suave))
+    }
+    if (-not $script:EspacoPainel -or $script:EspacoPainel.RunspaceStateInfo.State -ne 'Opened') {
+        $script:EspacoPainel = [runspacefactory]::CreateRunspace()
+        $script:EspacoPainel.Open()
+    }
+    $ps = [powershell]::Create()
+    $ps.Runspace = $script:EspacoPainel
+    [void]$ps.AddScript({
+        $lista = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax|Send To|Enviar para' } |
+            Select-Object Name, PortName, WorkOffline, PrinterStatus, ExtendedPrinterStatus, DetectedErrorState, Default, DriverName)
+        $portas = @{}
+        foreach ($pt in Get-CimInstance Win32_TCPIPPrinterPort) { $portas[$pt.Name] = $pt.HostAddress }
+        @{ Lista = $lista; Portas = $portas }
+    })
+    $script:CargaPainel = [pscustomobject]@{ PS = $ps; H = $ps.BeginInvoke() }
+    $script:RelogioCarga.Start()
+}
+
+function Conferir-Carga {
+    if (-not $script:CargaPainel -or -not $script:CargaPainel.H.IsCompleted) { return }
+    $script:RelogioCarga.Stop()
+    $r = $null
+    try { $r = $script:CargaPainel.PS.EndInvoke($script:CargaPainel.H) | Select-Object -First 1 } catch { }
+    $script:CargaPainel.PS.Dispose()
+    $script:CargaPainel = $null
+    if ($r) { Montar-Painel @($r.Lista) $r.Portas }
+    if (-not $script:PreCarregado) { $script:PreCarregado = $true; Import-Module PrintManagement -ErrorAction SilentlyContinue }
+    if ($script:RecarregarPainel) { $script:RecarregarPainel = $false; Atualizar-Painel }
+}
+
+function Montar-Painel($lista, $portas) {
     $script:RelogioPing.Stop()
     $script:Cartoes.SuspendLayout()
     $script:Cartoes.Controls.Clear()
-    $lista = @(Get-CimInstance Win32_Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax|Send To|Enviar para' })
-    $portas = @{}
-    foreach ($pt in Get-CimInstance Win32_TCPIPPrinterPort) { $portas[$pt.Name] = $pt.HostAddress }
     $script:TotalImpressoras = $lista.Count
     $script:Ruins = 0
     $script:Pendentes = New-Object System.Collections.ArrayList
@@ -2222,6 +2393,7 @@ function Abrir-Janela {
         exit
     }
     if (-not (Vigia-Ligado) -and -not (Test-Path $ArqVigiaDesligado)) { Registrar-Inicio | Out-Null }
+    Corrigir-Inicio
     Copiar-Para-Config
 
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -2240,6 +2412,9 @@ function Abrir-Janela {
     $script:RelogioPing = New-Object System.Windows.Forms.Timer
     $script:RelogioPing.Interval = 150
     $script:RelogioPing.add_Tick({ Conferir-Pings })
+    $script:RelogioCarga = New-Object System.Windows.Forms.Timer
+    $script:RelogioCarga.Interval = 80
+    $script:RelogioCarga.add_Tick({ Conferir-Carga })
 
     # --- Topo ---
     $topo = New-Object System.Windows.Forms.Panel
@@ -2312,6 +2487,7 @@ function Abrir-Janela {
     $script:Cartoes.AutoScroll = $true
     $f.Controls.Add($script:Cartoes)
     $atualizar = New-Object System.Windows.Forms.LinkLabel
+    $script:LinkAtualizar = $atualizar
     $atualizar.Text = '↻ Atualizar impressoras'
     $atualizar.AutoSize = $true
     $atualizar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
