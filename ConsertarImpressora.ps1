@@ -1,11 +1,12 @@
-﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell)
+﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.4.2'
+$script:Versao = '2.5.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Os avisos perto do relógio agora mostram o nome "Consertar Impressora".'
+    'Agora o programa aparece na lista de aplicativos do Windows e pode ser desinstalado por lá.',
+    'Em "Mais opções" também há a opção "Desinstalar o programa".'
 )
 
 # ============================================================
@@ -24,6 +25,7 @@ if (-not $ehAdmin) {
     if ($Vigiar) { $argsExtra = ' -Vigiar' }
     if ($Boasvindas) { $argsExtra += ' -Boasvindas' }
     if ($Reiniciando) { $argsExtra += ' -Reiniciando' }
+    if ($Desinstalar) { $argsExtra += ' -Desinstalar' }
     Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"$argsExtra"
     exit
 }
@@ -174,6 +176,7 @@ elseif ((Rodando-No-PowerShell) -and (Test-Path -LiteralPath $script:ExePrograma
     if ($Vigiar) { $argsExe = '-Vigiar' }
     if ($Boasvindas) { $argsExe += ' -Boasvindas' }
     if ($Reiniciando) { $argsExe += ' -Reiniciando' }
+    if ($Desinstalar) { $argsExe += ' -Desinstalar' }
     Iniciar-Programa $argsExe
     exit
 }
@@ -184,6 +187,7 @@ if ($script:Caminho -ne $ArqInstalado -and (Versao-De-Arquivo $ArqInstalado) -gt
     if ($Auto -and -not $Vigiar) { $argsNovos = ' -Auto' }
     if ($Vigiar) { $argsNovos = ' -Vigiar' }
     if ($Boasvindas) { $argsNovos += ' -Boasvindas' }
+    if ($Desinstalar) { $argsNovos += ' -Desinstalar' }
     Iniciar-Programa $argsNovos
     exit
 }
@@ -1910,6 +1914,7 @@ function Iniciar-Vigia {
     $script:Sumidas = @{}
     $script:Avisadas = @{}
     Corrigir-Inicio
+    Registrar-Desinstalador
     Substituir-Copias-Antigas
 
     $script:Icone = New-Object System.Windows.Forms.NotifyIcon
@@ -2443,6 +2448,128 @@ function Remover-Impressora {
 }
 
 # ============================================================
+#   DESINSTALAR
+#   Aparece em Configurações > Aplicativos do Windows e em Mais opções.
+#   As impressoras continuam instaladas (são do Windows, não do programa).
+# ============================================================
+$ChaveDesinstalar = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ConsertarImpressora'
+
+# Registra o programa na lista de aplicativos instalados do Windows
+function Registrar-Desinstalador {
+    try {
+        if (-not (Test-Path -LiteralPath $script:ExePrograma)) { return }
+        if (-not (Test-Path $ChaveDesinstalar)) { New-Item -Path $ChaveDesinstalar -Force | Out-Null }
+        $tamanhoKB = [int]((Get-ChildItem -LiteralPath $PastaConfig -File -Recurse -ErrorAction Ignore | Measure-Object Length -Sum).Sum / 1KB)
+        $valores = @{
+            DisplayName     = 'Consertar Impressora'
+            DisplayVersion  = $script:Versao
+            Publisher       = 'Consertar Impressora'
+            DisplayIcon     = "$($script:ExePrograma),0"
+            UninstallString = """$($script:ExePrograma)"" -Desinstalar"
+            InstallLocation = $PastaConfig
+            Comments        = 'Conserta, instala e cuida das impressoras.'
+        }
+        foreach ($k in $valores.Keys) { Set-ItemProperty -Path $ChaveDesinstalar -Name $k -Value $valores[$k] }
+        Set-ItemProperty -Path $ChaveDesinstalar -Name 'EstimatedSize' -Value $tamanhoKB -Type DWord
+        Set-ItemProperty -Path $ChaveDesinstalar -Name 'NoModify' -Value 1 -Type DWord
+        Set-ItemProperty -Path $ChaveDesinstalar -Name 'NoRepair' -Value 1 -Type DWord
+    } catch { }
+}
+
+# Janelinha de confirmação (funciona com ou sem a janela principal aberta)
+function Confirmar-Desinstalacao {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Desinstalar o Consertar Impressora'
+    $f.StartPosition = 'CenterScreen'
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true
+    $f.BackColor = $script:Cor.Fundo
+    $f.Font = Fonte $script:Tam.Corpo
+    $f.Icon = Icone-Fofo
+
+    $titulo = 'Deseja desinstalar o Consertar Impressora?'
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $titulo; $l.AutoSize = $false
+    $l.Font = Fonte $script:Tam.Secao -Negrito; $l.ForeColor = $script:Cor.Texto
+    $altT = Altura-Texto $titulo $l.Font 460
+    $l.Location = New-Object System.Drawing.Point(20, 16); $l.Size = New-Object System.Drawing.Size(460, $altT)
+    $f.Controls.Add($l)
+
+    $texto = "O programa vai parar de cuidar da impressora, deixará de iniciar com o Windows e será apagado deste computador.`n`n" +
+        "As suas impressoras continuam instaladas e funcionando normalmente."
+    $d = New-Object System.Windows.Forms.Label
+    $d.Text = $texto; $d.AutoSize = $false; $d.ForeColor = $script:Cor.Texto
+    $altD = Altura-Texto $texto $d.Font 460
+    $d.Location = New-Object System.Drawing.Point(20, ($l.Bottom + 8)); $d.Size = New-Object System.Drawing.Size(460, $altD)
+    $f.Controls.Add($d)
+
+    $caixa = New-Object System.Windows.Forms.CheckBox
+    $caixa.Text = 'Remover também todas as impressoras deste computador'
+    $caixa.Checked = $false
+    $caixa.AutoSize = $true
+    $caixa.ForeColor = $script:Cor.Suave
+    $caixa.Location = New-Object System.Drawing.Point(22, ($d.Bottom + 10))
+    $f.Controls.Add($caixa)
+
+    $yB = $d.Bottom + 52
+    $sim = New-Object System.Windows.Forms.Button
+    $sim.Text = 'Desinstalar'; $sim.DialogResult = 'OK'
+    $sim.Location = New-Object System.Drawing.Point(230, $yB); $sim.Size = New-Object System.Drawing.Size(130, 40)
+    $sim.FlatStyle = 'Flat'; $sim.FlatAppearance.BorderSize = 0; $sim.BackColor = $script:Cor.Rosa; $sim.ForeColor = $script:Cor.Texto
+    $f.Controls.Add($sim)
+    $nao = New-Object System.Windows.Forms.Button
+    $nao.Text = 'Cancelar'; $nao.DialogResult = 'Cancel'
+    $nao.Location = New-Object System.Drawing.Point(370, $yB); $nao.Size = New-Object System.Drawing.Size(110, 40)
+    $nao.FlatStyle = 'Flat'; $nao.FlatAppearance.BorderSize = 0; $nao.BackColor = $script:Cor.Menta; $nao.ForeColor = $script:Cor.Texto
+    $nao.Font = Fonte $script:Tam.Corpo -Negrito
+    $f.Controls.Add($nao)
+    $f.AcceptButton = $nao; $f.CancelButton = $nao      # Enter = Cancelar (ninguém desinstala sem querer)
+    $f.ActiveControl = $nao
+    $f.ClientSize = New-Object System.Drawing.Size(500, ($yB + 56))
+
+    $r = $f.ShowDialog()
+    $tirarImpressoras = $caixa.Checked
+    $f.Dispose()
+    if ($r -ne 'OK') { return $null }
+    return [pscustomobject]@{ RemoverImpressoras = $tirarImpressoras }
+}
+
+function Desinstalar-Programa {
+    $escolha = Confirmar-Desinstalacao
+    if (-not $escolha) { return $false }
+    Registrar 'DESINSTALAÇÃO pedida pela pessoa'
+    if ($script:Log) { Titulo 'Desinstalando o Consertar Impressora...' }
+
+    # 1) Fecha o vigia e qualquer outra janela do programa
+    Processos-Do-Programa | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    # 2) Tira o início automático com o Windows
+    try { Unregister-ScheduledTask -TaskName $NomeTarefa -Confirm:$false -ErrorAction Stop } catch { }
+    # 3) Impressoras (só se a pessoa marcou)
+    if ($escolha.RemoverImpressoras) {
+        foreach ($p in Get-Impressoras) {
+            Get-PrintJob -PrinterName $p.Name -ErrorAction Ignore | Remove-PrintJob -ErrorAction SilentlyContinue
+            Remove-Printer -Name $p.Name -ErrorAction SilentlyContinue
+        }
+        Get-PrinterPort -ErrorAction Ignore | Where-Object { $_.Name -like 'IP_*' } | ForEach-Object { Remove-PrinterPort -Name $_.Name -ErrorAction SilentlyContinue }
+    }
+    # 4) Registros do programa no Windows e atalhos/cópias antigas
+    Remove-Item -Path $ChaveDesinstalar -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path 'HKCU:\Software\Classes\AppUserModelId\ConsertarImpressora' -Recurse -Force -ErrorAction SilentlyContinue
+    Remover-Atalhos-Antigos
+    Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'ConsertarImpressora') -Recurse -Force -ErrorAction SilentlyContinue
+
+    $msg = "O Consertar Impressora foi desinstalado.`n`n"
+    if ($escolha.RemoverImpressoras) { $msg += 'As impressoras também foram removidas.' }
+    else { $msg += 'As suas impressoras continuam funcionando normalmente.' }
+    [void][System.Windows.Forms.MessageBox]::Show($msg, 'Consertar Impressora', 'OK', 'Information')
+
+    # 5) A pasta do programa é apagada alguns segundos depois de ele fechar
+    #    (um programa não consegue apagar a si mesmo enquanto está aberto)
+    Start-Process cmd.exe -WindowStyle Hidden -ArgumentList "/c timeout /t 5 /nobreak >nul & rmdir /s /q ""$PastaConfig"""
+    return $true
+}
+
+# ============================================================
 #   JANELA PRINCIPAL
 # ============================================================
 function Clarear($c, $q) { Cor ([Math]::Max(0, $c.R - $q)) ([Math]::Max(0, $c.G - $q)) ([Math]::Max(0, $c.B - $q)) }
@@ -2517,7 +2644,7 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
 }
 
 # Janelinha com opções grandes. Devolve o "V" da opção escolhida.
-function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null) {
+function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null, $TextoExtra = $null, $ValorExtra = $null) {
     if (-not $script:Form) { return $null }
     $f = New-Object System.Windows.Forms.Form
     $f.Text = 'Consertar Impressora'
@@ -2574,6 +2701,16 @@ function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null) {
     $cancelar.Font = Fonte $script:Tam.Corpo
     $f.Controls.Add($cancelar)
     $f.CancelButton = $cancelar
+    if ($TextoExtra) {
+        $extra = New-Object System.Windows.Forms.LinkLabel
+        $extra.Text = $TextoExtra; $extra.Tag = $ValorExtra
+        $extra.AutoSize = $true
+        $extra.LinkColor = $script:Cor.Suave; $extra.ActiveLinkColor = $script:Cor.Vermelho
+        $extra.Font = Fonte $script:Tam.Detalhe
+        $extra.Location = New-Object System.Drawing.Point(26, ($y + 16))
+        $extra.add_LinkClicked({ $j = $this.FindForm(); $j.Tag = $this.Tag; $j.DialogResult = 'OK' })
+        $f.Controls.Add($extra)
+    }
     $f.ClientSize = New-Object System.Drawing.Size($largJanela, ($y + 60))
 
     $r = $f.ShowDialog($script:Form)
@@ -2668,7 +2805,7 @@ function Mais-Opcoes {
         @{ T = 'Abrir configurações da impressora'; S = 'A janela completa da própria impressora.';         C = $script:Cor.Cinza;   I = '⚙'; V = 'config' },
         @{ T = 'Procurar atualização do programa'; S = "Você está com a versão $($script:Versao)."; C = $script:Cor.Ceu; I = '⬇'; V = 'atualizar' },
         @{ T = 'Remover uma impressora';          S = 'Remove do computador uma impressora que você não usa mais.'; C = $script:Cor.Rosa; I = '🗑'; V = 'remover' }
-    )
+    ) -TextoExtra 'Desinstalar o programa' -ValorExtra 'desinstalar'
     switch ($op) {
         'principal' { Escolher-Principal }
         'ip'        { Ligar-Por-IP }
@@ -2676,6 +2813,13 @@ function Mais-Opcoes {
         'drivers'   { Atualizar-Drivers }
         'correcoes' { Correcoes-Permanentes }
         'remover'   { Remover-Impressora }
+        'desinstalar' {
+            if (Desinstalar-Programa) {
+                $script:Fechando = $true
+                try { $script:TravaJanela.ReleaseMutex() } catch { }
+                $script:Form.Close()
+            }
+        }
         'fila'      { Ver-Fila }
         'historico' { Ultimos-Consertos }
         'guiaip'    { Guia-IP-Fixo }
@@ -2918,6 +3062,7 @@ function Abrir-Janela {
     }
     if (-not (Vigia-Ligado) -and -not (Test-Path $ArqVigiaDesligado)) { Registrar-Inicio | Out-Null }
     Corrigir-Inicio
+    Registrar-Desinstalador
     Copiar-Para-Config
 
     [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -3063,6 +3208,7 @@ function Abrir-Janela {
 # ============================================================
 #   INÍCIO
 # ============================================================
+if ($Desinstalar) { [System.Windows.Forms.Application]::EnableVisualStyles(); Desinstalar-Programa | Out-Null; exit }
 if ($Vigiar) { Iniciar-Vigia }
 if ($Auto) { Consertar; exit }
 Abrir-Janela
