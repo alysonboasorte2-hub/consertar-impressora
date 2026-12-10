@@ -1,6 +1,13 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando)
 
-$script:Versao = '1.9.4'
+$script:Versao = '1.9.5'
+
+# O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
+# Frases curtas, em palavras simples. Troque a cada versão nova.
+$script:Novidades = @(
+    'Agora eu mostro aqui o que mudou a cada atualização.',
+    'Nomes das opções mais curtos e fáceis de ler.'
+)
 
 # ============================================================
 #   CONSERTAR IMPRESSORA  -  feito para a Thays
@@ -1525,8 +1532,6 @@ function Rodar-Checagem {
 }
 
 function Reiniciar-Vigia-Atualizado($nova) {
-    $script:Icone.ShowBalloonTip(6000, 'Consertar Impressora', "Atualizei para a versão $nova. ♥", [System.Windows.Forms.ToolTipIcon]::Info)
-    Start-Sleep -Seconds 3
     Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`" -Vigiar -Reiniciando"
     $script:Relogio.Stop()
     if ($script:RelogioAtualizacao) { $script:RelogioAtualizacao.Stop() }
@@ -1554,7 +1559,11 @@ function Iniciar-Vigia {
     $script:Icone.Icon = Icone-Fofo
     $script:Icone.Text = 'Vigia da impressora'
     $script:Icone.Visible = $true
-    if ($Boasvindas) {
+    if ($Reiniciando) {
+        $script:Icone.ShowBalloonTip(10000, "Atualizei para a versão $($script:Versao) ♥",
+            (($script:Novidades | ForEach-Object { "• $_" }) -join "`n"),
+            [System.Windows.Forms.ToolTipIcon]::Info)
+    } elseif ($Boasvindas) {
         $script:Icone.ShowBalloonTip(8000, 'Estou aqui! ♥',
             "Continuo cuidando da impressora aqui pertinho do relógio.`nClique duas vezes em mim para abrir.",
             [System.Windows.Forms.ToolTipIcon]::Info)
@@ -1755,6 +1764,19 @@ function Atualizar-Agora {
     Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`""
     $script:Fechando = $true
     $script:Form.Close()
+}
+
+# ============================================================
+#   NOVIDADES (uma vez por versão, só para quem atualizou)
+# ============================================================
+function Mostrar-Novidades {
+    $arq = Join-Path $PastaConfig 'novidades-vistas.txt'
+    $vista = [version]'0.0.0'
+    if (Test-Path $arq) { try { $vista = [version]((Get-Content $arq -Raw).Trim()) } catch { } }
+    if ($vista -ge [version]$script:Versao) { return }
+    Set-Content -Path $arq -Value $script:Versao
+    $lista = ($script:Novidades | ForEach-Object { "•  $_" }) -join "`n"
+    Avisar "✨ O programa foi atualizado para a versão $($script:Versao)!`n`nO que mudou:`n$lista"
 }
 
 # ============================================================
@@ -1994,8 +2016,8 @@ function Pagina-Teste-Amigavel {
 }
 
 function Mais-Opcoes {
-    $txtVigia = 'Ligar o vigia automático'; $subVigia = 'Fica de olho na impressora e conserta sozinho.'
-    if (Vigia-Ligado) { $txtVigia = 'Desligar o vigia automático'; $subVigia = 'Hoje ele está ligado, cuidando da impressora.' }
+    $txtVigia = 'Ligar o vigia'; $subVigia = 'Fica de olho na impressora e conserta sozinho.'
+    if (Vigia-Ligado) { $txtVigia = 'Desligar o vigia'; $subVigia = 'Hoje ele está ligado, cuidando da impressora.' }
     $op = Escolher-Grande 'Mais opções' 'Para quando precisar de algo a mais.' @(
         @{ T = 'Escolher a impressora principal'; S = 'Ela sempre volta a ser a escolhida para imprimir.';    C = $script:Cor.Pessego; I = '⭐'; V = 'principal' },
         @{ T = 'Ligar pelo endereço (IP)';        S = 'Para impressora Wi-Fi que vive desconectando.';      C = $script:Cor.Lavanda; I = '📶'; V = 'ip' },
@@ -2025,6 +2047,7 @@ function Primeiro-Uso {
     $marca = Join-Path $PastaConfig 'configurado.txt'
     if (Test-Path $marca) { return }
     Set-Content -Path $marca -Value (Get-Date)
+    Set-Content -Path (Join-Path $PastaConfig 'novidades-vistas.txt') -Value $script:Versao
     if (-not (Perguntar ("Olá! Quer que eu ajuste o Windows para a impressora não desconectar mais?`n`n" +
             "A partir de agora eu também começo junto com o computador e fico de olho na impressora, aqui pertinho do relógio.`n`n(Recomendado)"))) { return }
     Correcoes-Permanentes
@@ -2318,6 +2341,7 @@ function Abrir-Janela {
         Escrever 'Olá! Escolha acima o que você precisa. 😊' $script:Cor.Texto
         Atualizar-Painel
         if (-not (Test-Path (Join-Path $PastaConfig 'configurado.txt'))) { Executar { Primeiro-Uso } }
+        else { Mostrar-Novidades }
     })
 
     # Ao fechar a janela, o programa continua perto do relógio
