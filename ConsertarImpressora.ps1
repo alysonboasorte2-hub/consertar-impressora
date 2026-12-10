@@ -1,6 +1,6 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando)
 
-$script:Versao = '1.8.0'
+$script:Versao = '1.9.2'
 
 # ============================================================
 #   CONSERTAR IMPRESSORA  -  feito para a Thays
@@ -95,6 +95,7 @@ function Assinatura-Valida([byte[]]$dados, [byte[]]$assinatura) {
 
 # Procura versão nova na internet. Devolve a versão instalada, ou $null se não houve atualização.
 function Procurar-Atualizacao {
+    $script:FalhaAtualizacao = $false
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $web = New-Object System.Net.WebClient
@@ -119,6 +120,7 @@ function Procurar-Atualizacao {
         Registrar "Atualizado para a versão $remota"
         return $remota
     } catch {
+        $script:FalhaAtualizacao = $true
         return $null
     }
 }
@@ -254,10 +256,22 @@ function Get-Cim($nome) {
 
 function Responde($ip) {
     $ping = New-Object System.Net.NetworkInformation.Ping
-    foreach ($tentativa in 1..2) {
-        try { if ($ping.Send($ip, 1000).Status -eq 'Success') { return $true } } catch { }
-        Respirar
+    try { if ($ping.Send($ip, 800).Status -eq 'Success') { return $true } } catch { }
+    # Algumas impressoras e redes bloqueiam o "ping": testa as portas de impressão
+    $clientes = @()
+    foreach ($porta in 9100, 631, 80) {
+        $c = New-Object System.Net.Sockets.TcpClient
+        $clientes += [pscustomobject]@{ C = $c; T = $c.ConnectAsync($ip, $porta) }
     }
+    $limite = (Get-Date).AddMilliseconds(1500)
+    $ok = $false
+    while ((Get-Date) -lt $limite -and -not $ok) {
+        foreach ($x in $clientes) { if ($x.T.IsCompleted -and -not $x.T.IsFaulted -and $x.C.Connected) { $ok = $true } }
+        if (-not $ok) { Start-Sleep -Milliseconds 100; Respirar }
+    }
+    foreach ($x in $clientes) { $x.C.Close() }
+    if ($ok) { return $true }
+    try { if ($ping.Send($ip, 1200).Status -eq 'Success') { return $true } } catch { }
     return $false
 }
 
@@ -475,95 +489,216 @@ function Procurar-Rede {
 }
 
 # ============================================================
-#   CONSERTAR AGORA
+#   CONSERTO INTELIGENTE
+#   Primeiro descobre o problema, depois faz só o necessário,
+#   e no fim explica em palavras simples o que achou.
 # ============================================================
-function Consertar {
-    Titulo 'Consertando a impressora...'
-    Registrar '--- Conserto iniciado ---'
+$script:FiltroVirtual = 'PDF|XPS|OneNote|Fax|Send To|Enviar para'
 
-    foreach ($p in Get-Impressoras) {
-        $porta = Get-PrinterPort -Name $p.PortName
-        if ($porta.PrinterHostAddress) { Desligar-SNMP $p.PortName | Out-Null }
+function Erro-Fisico($cim) {
+    switch ([int]$cim.DetectedErrorState) {
+        4  { return 'está sem papel. Coloque papel na bandeja.' }
+        5  { return 'está com pouca tinta.' }
+        6  { return 'está sem tinta. Troque ou reabasteça.' }
+        7  { return 'está com uma tampa aberta. Feche todas as tampas.' }
+        8  { return 'está com papel enroscado. Abra com cuidado e tire o papel.' }
+        10 { return 'está pedindo manutenção. Veja a luz piscando ou a tela dela.' }
+        11 { return 'está com a bandeja de saída cheia. Retire as folhas.' }
     }
+    return $null
+}
 
+function Esta-Pausada($p, $cim) {
+    return ("$($p.PrinterStatus)" -match 'Paused|Pausad' -or [int]$cim.ExtendedPrinterStatus -eq 8)
+}
+
+function Meus-IPs {
+    @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+        ForEach-Object { $_.IPAddress })
+}
+
+function Mesma-Rede($ip) {
+    $base = (($ip -split '\.')[0..2]) -join '.'
+    foreach ($meu in Meus-IPs) { if ($meu.StartsWith("$base.")) { return $true } }
+    return $false
+}
+
+# Documentos travados: com erro, ou parados há muito tempo
+function Documentos-Travados($nome) {
+    @(Get-PrintJob -PrinterName $nome | Where-Object {
+        "$($_.JobStatus)" -match 'Error|Erro|Blocked|Deleting|Offline' -or
+        ($_.SubmittedTime -and ((Get-Date) - $_.SubmittedTime).TotalMinutes -gt 15 -and "$($_.JobStatus)" -notmatch 'Printing|Imprimindo')
+    })
+}
+
+function Reiniciar-Spooler([switch]$LimparFila) {
     Info 'Reiniciando o serviço de impressão do Windows...'
     Stop-Service -Name Spooler -Force
     Start-Sleep -Seconds 2; Respirar
-    $presos = @(Get-ChildItem "$env:SystemRoot\System32\spool\PRINTERS" -File)
-    Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force
+    if ($LimparFila) { Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force }
     Set-Service -Name Spooler -StartupType Automatic
     Start-Service -Name Spooler
     Start-Sleep -Seconds 3; Respirar
-    if ((Get-Service Spooler).Status -eq 'Running') { Ok 'Serviço de impressão reiniciado.' }
-    else { Erro 'O serviço de impressão não quis iniciar. Reinicie o computador e tente de novo.'; return }
-    if ($presos.Count -gt 0) { Ok 'Documentos travados na fila foram removidos (mande imprimir de novo).' }
+    return ((Get-Service Spooler).Status -eq 'Running')
+}
 
-    if (Get-Command pnputil.exe) {
-        Info 'Procurando a impressora nas portas USB...'
-        pnputil.exe /scan-devices | Out-Null
-        Start-Sleep -Seconds 2; Respirar
+function Consertar-Inteligente([switch]$Completo) {
+    $achados = New-Object System.Collections.ArrayList     # o que estava errado e foi consertado
+    $pendencias = New-Object System.Collections.ArrayList  # o que a pessoa precisa fazer
+    Titulo 'Procurando o problema...'
+    Registrar '--- Conserto iniciado ---'
+
+    # 1) O computador está na rede?
+    $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+    if (-not $temRede) {
+        Aviso 'Este computador está sem rede.'
+        [void]$pendencias.Add('Este computador está sem Wi-Fi ou internet. Conecte no Wi-Fi e tente de novo.')
+    }
+
+    # 2) O serviço de impressão do Windows está funcionando?
+    if ((Get-Service Spooler).Status -ne 'Running') {
+        Info 'O serviço de impressão estava parado.'
+        if (Reiniciar-Spooler) { Ok 'Serviço de impressão religado.'; [void]$achados.Add('O serviço de impressão do Windows estava parado. Religuei.') }
+        else { Erro 'O serviço de impressão não quis iniciar.'; [void]$pendencias.Add('O serviço de impressão do Windows não quer iniciar. Reinicie o computador.'); return [pscustomobject]@{ Achados = $achados; Pendencias = $pendencias } }
     }
 
     $lista = Get-Impressoras
-    if ($lista.Count -eq 0) { Erro 'Nenhuma impressora instalada foi encontrada no Windows.'; return }
+    if ($lista.Count -eq 0) {
+        [void]$pendencias.Add('Não há nenhuma impressora instalada. Clique em "Instalar impressora".')
+        return [pscustomobject]@{ Achados = $achados; Pendencias = $pendencias }
+    }
     $script:RedeCache = $null
     $script:Modelos = @{}
+    $precisaReiniciar = [bool]$Completo
+    $temUSBDesligada = $false
 
     foreach ($p in $lista) {
         Info ''
         Escrever $p.Name $script:Cor.Texto -Negrito
-        Info "Conexão: $(Tipo-Conexao $p)"
-
         $cim = Get-Cim $p.Name
+
+        # Modo "usar offline"
         if ($cim.WorkOffline) {
             $cim | Set-CimInstance -Property @{ WorkOffline = $false }
-            Ok 'Modo "usar offline" desligado.'
+            Ok 'Estava marcada como "offline". Religuei.'
+            [void]$achados.Add("$($p.Name) estava marcada como ""offline"" no Windows. Religuei.")
         }
+        # Pausada
+        if (Esta-Pausada $p $cim) {
+            Invoke-CimMethod -InputObject $cim -MethodName Resume | Out-Null
+            Ok 'Estava pausada. Despausei.'
+            [void]$achados.Add("$($p.Name) estava pausada. Despausei.")
+        }
+        # Problema na própria impressora (papel, tinta, tampa...)
+        $fisico = Erro-Fisico $cim
+        if ($fisico) { Aviso "A impressora $fisico"; [void]$pendencias.Add("$($p.Name) $fisico") }
 
-        $ipAtual = IP-Da-Impressora $p
-        if ($ipAtual) {
-            if (Responde $ipAtual) {
-                Ok 'A impressora respondeu na rede.'
-                Lembrar-MAC $p.Name $ipAtual
+        # Conexão
+        $ip = IP-Da-Impressora $p
+        if ($ip -and $temRede) {
+            Info "Testando a conexão com $ip..."
+            if (Responde $ip) {
+                Ok 'Respondeu na rede.'
+                Lembrar-MAC $p.Name $ip
             } else {
-                Aviso "A impressora não respondeu no IP $ipAtual."
-                Info 'O roteador pode ter trocado o IP dela. Procurando na rede...'
+                Aviso "Não respondeu no endereço $ip. Procurando na rede..."
                 $novo = Reencontrar $p
                 if ($novo -and (Trocar-IP $p $novo)) {
-                    Ok "Achei! Ela mudou para o IP $novo e já reconectei."
+                    Ok "Achei! Ela mudou para o endereço $novo e já reconectei."
+                    [void]$achados.Add("$($p.Name) tinha mudado de endereço na rede ($ip → $novo). Reconectei.")
+                    $precisaReiniciar = $true
+                } elseif (-not (Mesma-Rede $ip)) {
+                    Erro 'O computador parece estar em outra rede Wi-Fi.'
+                    [void]$pendencias.Add("$($p.Name) está em outra rede. Confira se o computador está no MESMO Wi-Fi da impressora (às vezes ele entra na rede ""visitante"" ou ""5G"").")
                 } else {
                     Erro 'Não encontrei a impressora na rede.'
-                    Info 'Confira se ela está ligada e se o Wi-Fi dela está aceso.'
-                    Info 'Se acabou de ligar, espere 1 minuto e tente de novo.'
+                    [void]$pendencias.Add("$($p.Name) não respondeu. Veja se ela está ligada e com a luz do Wi-Fi acesa. Se estiver, desligue e ligue a impressora, espere 1 minuto e tente de novo.")
                 }
             }
         } elseif ($p.PortName -like 'WSD*') {
-            Aviso 'Esta conexão (WSD) é a que mais desconecta sozinha.'
+            Aviso 'Está ligada pelo modo WSD, que cai com frequência.'
             $novo = $null
-            if (-not $Auto) { Info 'Procurando a impressora na rede...'; $novo = Reencontrar $p }
+            if (-not $Auto -and $temRede) { Info 'Procurando a impressora na rede...'; $novo = Reencontrar $p }
             if ($novo) {
-                if ((Perguntar "Encontrei '$($p.Name)' no IP $novo.`n`nTrocar para a conexão direta pelo IP, que não fica caindo?") -and (Trocar-IP $p $novo)) {
-                    Ok "Agora ela está ligada pelo IP $novo."
+                if ((Perguntar "Encontrei '$($p.Name)' no endereço $novo.`n`nTrocar para a conexão direta pelo endereço, que não fica caindo?") -and (Trocar-IP $p $novo)) {
+                    Ok "Agora ela está ligada pelo endereço $novo."
+                    [void]$achados.Add("$($p.Name) estava num modo de conexão instável (WSD). Troquei para a conexão direta.")
+                    $precisaReiniciar = $true
                 }
-            } else {
-                Info 'Para resolver de vez, vá em "Mais opções" > "Ligar pelo endereço (IP)".'
+            }
+        } elseif ($p.PortName -like 'USB*' -and (Esta-Desconectada $p)) {
+            $temUSBDesligada = $true
+        }
+
+        # Fila de impressão
+        $travados = Documentos-Travados $p.Name
+        if ($travados.Count -gt 0) {
+            Info "$($travados.Count) documento(s) travado(s) na fila. Removendo..."
+            $travados | Remove-PrintJob
+            Start-Sleep -Seconds 1
+            if ((Documentos-Travados $p.Name).Count -gt 0) { $precisaReiniciar = $true }
+            Ok 'Fila destravada.'
+            [void]$achados.Add("$($p.Name) tinha $($travados.Count) documento(s) travado(s) na fila. Removi; mande imprimir de novo.")
+        }
+    }
+
+    # 3) Só reinicia o serviço quando é preciso (fila que não saiu, troca de endereço ou conserto completo)
+    if ($precisaReiniciar) {
+        if (Reiniciar-Spooler -LimparFila) {
+            Ok 'Serviço de impressão reiniciado e fila limpa.'
+            if ($Completo -and $achados.Count -eq 0) { [void]$achados.Add('Reiniciei o serviço de impressão e limpei a fila.') }
+        }
+    }
+
+    # 4) Cabo USB: procura de novo, como tirar e pôr o cabo
+    if ($temUSBDesligada) {
+        Info 'Procurando a impressora no cabo USB...'
+        pnputil.exe /scan-devices | Out-Null
+        Start-Sleep -Seconds 3; Respirar
+        $ainda = @(Get-Impressoras | Where-Object { $_.PortName -like 'USB*' -and (Esta-Desconectada $_) })
+        if ($ainda.Count -gt 0) { [void]$pendencias.Add('A impressora do cabo USB não aparece. Tire o cabo, espere 5 segundos e coloque de novo (de preferência em outra entrada USB).') }
+        else { Ok 'Impressora USB encontrada.'; [void]$achados.Add('A impressora do cabo USB tinha sumido. Encontrei de novo.') }
+    }
+
+    # 5) A impressora padrão certa? (muita gente "imprime" no PDF sem saber)
+    $padrao = Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1
+    $principal = $null
+    if (Test-Path $ArqPrincipal) { $principal = (Get-Content $ArqPrincipal -Raw).Trim() }
+    if ($principal -and (Get-Printer -Name $principal) -and $padrao.Name -ne $principal) {
+        Definir-Padrao $principal | Out-Null
+        Ok "'$principal' voltou a ser a impressora padrão."
+        [void]$achados.Add("A impressora escolhida para imprimir era ""$($padrao.Name)"". Voltei para ""$principal"".")
+    } elseif (-not $principal -and $padrao -and $padrao.Name -match $script:FiltroVirtual) {
+        $reais = Get-Impressoras
+        if ($reais.Count -eq 1) {
+            Definir-Padrao $reais[0].Name | Out-Null
+            Ok "'$($reais[0].Name)' agora é a impressora padrão."
+            [void]$achados.Add("O Windows estava mandando tudo para ""$($padrao.Name)"" (que não é uma impressora de verdade). Troquei para ""$($reais[0].Name)"".")
+        }
+    }
+
+    # 6) Impressoras repetidas ("Cópia 1"), que confundem na hora de imprimir
+    if (-not $Auto) {
+        foreach ($copia in @(Get-Impressoras | Where-Object { $_.Name -match '\((Cópia|Copia|Copy) \d+\)\s*$' })) {
+            $original = ($copia.Name -replace '\s*\((Cópia|Copia|Copy) \d+\)\s*$', '').Trim()
+            if (-not (Get-Printer -Name $original)) { continue }
+            if (Perguntar ("Achei a impressora repetida duas vezes:`n`n• $original`n• $($copia.Name)`n`n" +
+                    "Isso confunde na hora de imprimir. Quer que eu remova a cópia ""$($copia.Name)""?")) {
+                Remove-Printer -Name $copia.Name
+                if (-not (Get-Printer -Name $copia.Name)) {
+                    Ok "Cópia repetida removida: $($copia.Name)."
+                    [void]$achados.Add("A impressora estava repetida (""$($copia.Name)""). Removi a cópia.")
+                }
             }
         }
-
-        $p2 = Get-Printer -Name $p.Name
-        if (Esta-Desconectada $p2) { Aviso 'Ainda aparece como desconectada.' }
-        else { Ok 'Pronta para imprimir!' }
     }
 
-    if (Test-Path $ArqPrincipal) {
-        $principal = (Get-Content $ArqPrincipal -Raw).Trim()
-        if ($principal -and (Definir-Padrao $principal)) {
-            Info ''
-            Ok "'$principal' definida como impressora padrão."
-        }
-    }
     Registrar '--- Conserto terminado ---'
+    return [pscustomobject]@{ Achados = $achados; Pendencias = $pendencias }
 }
+
+# Usado pelo modo automático e pelo "Conserto completo" do ícone
+function Consertar { Consertar-Inteligente -Completo | Out-Null }
 
 # ============================================================
 #   PÁGINA DE TESTE
@@ -1283,6 +1418,23 @@ function Checar-Vigia {
             $cim | Set-CimInstance -Property @{ WorkOffline = $false }
             $eventos += "$($p.Name) estava em modo offline e foi religada."
         }
+        if (Esta-Pausada $p $cim) {
+            Invoke-CimMethod -InputObject $cim -MethodName Resume | Out-Null
+            $eventos += "$($p.Name) estava pausada e foi despausada."
+        }
+        # Avisa uma vez só sobre papel, tinta, tampa...
+        $fisico = Erro-Fisico $cim
+        $chave = "fisico:$($p.Name)"
+        if ($fisico -and $script:Avisadas[$chave] -ne $fisico) { $script:Avisadas[$chave] = $fisico; $eventos += "$($p.Name) $fisico" }
+        if (-not $fisico) { $script:Avisadas.Remove($chave) }
+        # Documento travado: avisa (não apaga sozinho o que a pessoa mandou imprimir)
+        $chaveFila = "fila:$($p.Name)"
+        if ((Documentos-Travados $p.Name).Count -gt 0) {
+            if (-not $script:Avisadas.ContainsKey($chaveFila)) {
+                $script:Avisadas[$chaveFila] = $true
+                $eventos += "Tem um documento travado na fila da $($p.Name). Clique em mim e escolha ""Não está imprimindo""."
+            }
+        } else { $script:Avisadas.Remove($chaveFila) }
         $ip = IP-Da-Impressora $p
         if (-not $ip -or -not $temRede) { continue }
         if (Responde $ip) {
@@ -1314,11 +1466,6 @@ function Rodar-Checagem {
         $script:Icone.ShowBalloonTip(6000, 'Impressora', ($ev -join "`n"), [System.Windows.Forms.ToolTipIcon]::Info)
     }
     $script:Icone.Text = 'Vigia da impressora - conferido às ' + (Get-Date -Format 'HH:mm')
-    if ((Get-Date) -ge $script:ProximaBusca) {
-        $script:ProximaBusca = (Get-Date).AddHours(12)
-        $nova = Procurar-Atualizacao
-        if ($nova) { Reiniciar-Vigia-Atualizado $nova }
-    }
 }
 
 function Reiniciar-Vigia-Atualizado($nova) {
@@ -1326,6 +1473,7 @@ function Reiniciar-Vigia-Atualizado($nova) {
     Start-Sleep -Seconds 3
     Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`" -Vigiar -Reiniciando"
     $script:Relogio.Stop()
+    if ($script:RelogioAtualizacao) { $script:RelogioAtualizacao.Stop() }
     $script:Icone.Visible = $false
     $script:Icone.Dispose()
     try { $script:Trava.ReleaseMutex() } catch { }
@@ -1342,7 +1490,6 @@ function Iniciar-Vigia {
     $peguei = $false
     try { $peguei = $script:Trava.WaitOne($espera) } catch [System.Threading.AbandonedMutexException] { $peguei = $true }
     if (-not $peguei) { exit }
-    $script:ProximaBusca = (Get-Date).AddMinutes(3)
 
     $script:Sumidas = @{}
     $script:Avisadas = @{}
@@ -1361,6 +1508,7 @@ function Iniciar-Vigia {
     $iAbrir    = $menu.Items.Add('Abrir Consertar Impressora')
     $iChecar   = $menu.Items.Add('Verificar agora')
     $iCompleto = $menu.Items.Add('Conserto completo (limpa a fila travada)')
+    $iAtualizar = $menu.Items.Add('Procurar atualização do programa')
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
     $iSair     = $menu.Items.Add('Fechar o programa')
     $script:Icone.ContextMenuStrip = $menu
@@ -1374,6 +1522,13 @@ function Iniciar-Vigia {
     $iCompleto.add_Click({
         Consertar
         $script:Icone.ShowBalloonTip(4000, 'Impressora', 'Conserto completo feito. Mande imprimir de novo.', [System.Windows.Forms.ToolTipIcon]::Info)
+    })
+    $iAtualizar.add_Click({
+        $nova = Procurar-Atualizacao
+        if ($nova) { Reiniciar-Vigia-Atualizado $nova; return }
+        if ($script:FalhaAtualizacao) { $msg = 'Não consegui verificar agora. Confira a internet e tente de novo.' }
+        else { $msg = "Está tudo em dia! Você já está com a versão mais nova ($($script:Versao))." }
+        $script:Icone.ShowBalloonTip(5000, 'Consertar Impressora', $msg, [System.Windows.Forms.ToolTipIcon]::Info)
     })
     $iSair.add_Click({
         # Janelinha invisível só para a pergunta aparecer na frente de tudo
@@ -1412,6 +1567,17 @@ function Iniciar-Vigia {
     $script:Relogio.Interval = 120000
     $script:Relogio.add_Tick({ Rodar-Checagem })
     $script:Relogio.Start()
+
+    # Atualização: confere 30 segundos depois de ligar e depois a cada 5 minutos
+    $script:RelogioAtualizacao = New-Object System.Windows.Forms.Timer
+    $script:RelogioAtualizacao.Interval = 30000
+    $script:RelogioAtualizacao.add_Tick({
+        $script:RelogioAtualizacao.Interval = 300000
+        if (-not [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()) { return }
+        $nova = Procurar-Atualizacao
+        if ($nova) { Reiniciar-Vigia-Atualizado $nova }
+    })
+    $script:RelogioAtualizacao.Start()
 
     [System.Windows.Forms.Application]::Run()
     exit
@@ -1514,8 +1680,13 @@ function Atualizar-Agora {
         $instalada = Versao-De-Arquivo $ArqInstalado
         if ($instalada -gt [version]$script:Versao) { $nova = $instalada }
         else {
-            Ok "Nenhuma versão nova por enquanto. Você está com a versão $($script:Versao)."
-            Info 'Se o computador estiver sem internet, tente de novo mais tarde.'
+            if ($script:FalhaAtualizacao) {
+                Erro 'Não consegui verificar agora.'
+                Avisar "Não consegui verificar se há versão nova.`n`nConfira se o computador está com internet e tente de novo daqui a pouco."
+            } else {
+                Ok "Você já está com a versão mais nova ($($script:Versao))."
+                Avisar "Está tudo em dia! ♥`n`nVocê já está com a versão mais nova do programa ($($script:Versao))."
+            }
             return
         }
     }
@@ -1731,23 +1902,34 @@ function Executar($acao) {
 
 # Conserto com resposta simples no final
 function Consertar-Amigavel {
-    Consertar
-    $problemas = @()
-    foreach ($p in Get-Impressoras) {
-        $ip = IP-Da-Impressora $p
-        if ((Esta-Desconectada $p) -or ($ip -and -not (Responde $ip))) { $problemas += $p.Name }
+    $r = Consertar-Inteligente
+    $achados = @($r.Achados); $pendencias = @($r.Pendencias)
+
+    if ($pendencias.Count -eq 0 -and $achados.Count -eq 0) {
+        if (Perguntar ("Não encontrei nenhum problema: a impressora parece pronta. 😊`n`n" +
+                "Se mesmo assim ela não imprime, posso fazer um conserto mais completo " +
+                "(reinicio o serviço de impressão e limpo a fila).`n`nQuer que eu faça?")) {
+            $r = Consertar-Inteligente -Completo
+            $achados = @($r.Achados); $pendencias = @($r.Pendencias)
+        } else { return }
     }
-    if ((Get-Impressoras).Count -eq 0) {
-        Avisar 'Não encontrei nenhuma impressora instalada. Clique em "Instalar impressora".'
-    } elseif ($problemas.Count -eq 0) {
-        Avisar "Pronto! A impressora está funcionando. 😊`n`nPode mandar imprimir de novo."
-    } else {
-        Avisar ("Não consegui falar com: $($problemas -join ', ').`n`n" +
-            "Tente assim:`n" +
-            "1. Veja se a impressora está ligada.`n" +
-            "2. Veja se a luz do Wi-Fi dela está acesa.`n" +
-            "3. Desligue a impressora, espere 10 segundos e ligue de novo.`n" +
-            "4. Espere 1 minuto e clique em ""Não está imprimindo"" outra vez.")
+
+    $texto = ''
+    if ($achados.Count -gt 0) { $texto += "O que eu encontrei e já consertei:`n" + (($achados | ForEach-Object { "✓ $_" }) -join "`n") + "`n`n" }
+    if ($pendencias.Count -gt 0) {
+        $texto += "O que você precisa fazer:`n"
+        $n = 1
+        foreach ($x in $pendencias) { $texto += "$n. $x`n"; $n++ }
+        $texto += "`nDepois, clique em ""Não está imprimindo"" de novo."
+        Avisar $texto
+        return
+    }
+    $texto += 'Pronto! A impressora está funcionando. 😊'
+    if (Perguntar ($texto + "`n`nQuer imprimir uma página de teste para conferir?")) {
+        $alvo = Get-CimInstance Win32_Printer | Where-Object { $_.Default -and $_.Name -notmatch $script:FiltroVirtual } | Select-Object -First 1
+        if (-not $alvo) { $alvo = Get-Cim (Get-Impressoras)[0].Name }
+        Invoke-CimMethod -InputObject $alvo -MethodName PrintTestPage | Out-Null
+        Ok "Página de teste enviada para '$($alvo.Name)'."
     }
 }
 
@@ -1833,12 +2015,34 @@ function Atualizar-Resumo {
 function Conferir-Pings {
     $faltam = New-Object System.Collections.ArrayList
     foreach ($x in $script:Pendentes) {
+        if ($x.Tentativa -eq 3) {
+            # 3ª tentativa: portas de impressão (para impressoras que não respondem ao "ping")
+            $conectou = $false; $todas = $true
+            foreach ($t in $x.Tcp) {
+                if ($t.T.IsCompleted -and -not $t.T.IsFaulted -and $t.C.Connected) { $conectou = $true }
+                if (-not $t.T.IsCompleted) { $todas = $false }
+            }
+            if (-not $conectou -and -not $todas -and (Get-Date) -lt $x.Limite) { [void]$faltam.Add($x); continue }
+            foreach ($t in $x.Tcp) { $t.C.Close() }
+            if ($conectou) { Pilula-Estado $x.Pilula $x.Faixa 'ok' } else { Pilula-Estado $x.Pilula $x.Faixa 'ruim'; $script:Ruins++ }
+            continue
+        }
         if (-not $x.Tarefa.IsCompleted) { [void]$faltam.Add($x); continue }
         $ok = (-not $x.Tarefa.IsFaulted) -and ($x.Tarefa.Result.Status -eq 'Success')
         if (-not $ok -and $x.Tentativa -eq 1) {
             # 2ª chance (às vezes a impressora estava "acordando")
             $x.Tentativa = 2
             $x.Tarefa = (New-Object System.Net.NetworkInformation.Ping).SendPingAsync($x.Ip, 1500)
+            [void]$faltam.Add($x)
+            continue
+        }
+        if (-not $ok -and $x.Tentativa -eq 2) {
+            $x.Tentativa = 3
+            $x.Tcp = @(foreach ($porta in 9100, 631, 80) {
+                $c = New-Object System.Net.Sockets.TcpClient
+                [pscustomobject]@{ C = $c; T = $c.ConnectAsync($x.Ip, $porta) }
+            })
+            $x.Limite = (Get-Date).AddMilliseconds(2000)
             [void]$faltam.Add($x)
             continue
         }
@@ -1864,7 +2068,7 @@ function Atualizar-Painel {
     foreach ($p in $lista) {
         $ip = $portas[$p.PortName]
         if (-not $ip -and $p.PortName -match '(\d{1,3}\.){3}\d{1,3}') { $ip = $Matches[0] }
-        $desligada = ($p.WorkOffline -eq $true -or $p.PrinterStatus -eq 7 -or $p.ExtendedPrinterStatus -eq 7)
+        $desligada = ($p.WorkOffline -eq $true -or $p.PrinterStatus -eq 7 -or $p.ExtendedPrinterStatus -eq 7 -or $p.ExtendedPrinterStatus -eq 8 -or (Erro-Fisico $p))
 
         # Cartão: uma informação por linha, alturas medidas pelo próprio texto
         $c = New-Object System.Windows.Forms.Panel
@@ -1913,7 +2117,7 @@ function Atualizar-Painel {
             Pilula-Estado $pilula $faixa 'conferindo'
             $tarefa = $null
             try { $tarefa = (New-Object System.Net.NetworkInformation.Ping).SendPingAsync($ip, 1500) } catch { }
-            if ($tarefa) { [void]$script:Pendentes.Add([pscustomobject]@{ Ip = $ip; Tarefa = $tarefa; Tentativa = 1; Pilula = $pilula; Faixa = $faixa }) }
+            if ($tarefa) { [void]$script:Pendentes.Add([pscustomobject]@{ Ip = $ip; Tarefa = $tarefa; Tentativa = 1; Pilula = $pilula; Faixa = $faixa; Tcp = $null; Limite = $null }) }
             else { Pilula-Estado $pilula $faixa 'ruim'; $script:Ruins++ }
         }
         else { Pilula-Estado $pilula $faixa 'ok' }
@@ -1978,9 +2182,32 @@ function Abrir-Janela {
     $topo.Controls.Add($script:Resumo)
     $script:InfoVigia = Novo-Rotulo '' 155 96 10 -cor $script:Cor.Suave
     $script:InfoVigia.AutoSize = $false
-    $script:InfoVigia.Size = New-Object System.Drawing.Size(600, 24)
+    $script:InfoVigia.Size = New-Object System.Drawing.Size(520, 24)
     $topo.Controls.Add($script:InfoVigia)
-    $topo.Controls.Add((Novo-Rotulo "versão $($script:Versao)" 846 104 8.5 -cor $script:Cor.Suave))
+    $linkVersao = New-Object System.Windows.Forms.LinkLabel
+    $linkVersao.Text = "versão $($script:Versao)  ·  ⬇ Procurar atualização"
+    $linkVersao.AutoSize = $true
+    $linkVersao.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+    $linkVersao.LinkColor = $script:Cor.Roxo
+    $linkVersao.ActiveLinkColor = $script:Cor.Texto
+    $linkVersao.BackColor = [System.Drawing.Color]::Transparent
+    $linkVersao.Location = New-Object System.Drawing.Point(690, 100)
+    $linkVersao.add_LinkClicked({ Executar { Atualizar-Agora } })
+    $topo.Controls.Add($linkVersao)
+    $script:LinkVersao = $linkVersao
+    # Se o vigia instalar uma versão nova com a janela aberta, avisa no topo
+    $script:RelogioVersao = New-Object System.Windows.Forms.Timer
+    $script:RelogioVersao.Interval = 60000
+    $script:RelogioVersao.add_Tick({
+        $inst = Versao-De-Arquivo $ArqInstalado
+        if ($inst -gt [version]$script:Versao) {
+            $script:LinkVersao.Text = "✨ Versão $inst chegou! Clique para reabrir"
+            $script:LinkVersao.Location = New-Object System.Drawing.Point(660, 100)
+            $script:RelogioVersao.Stop()
+        }
+    })
+    $script:RelogioVersao.Start()
+    $script:Dicas.SetToolTip($linkVersao, 'Confere na internet se existe uma versão nova do programa')
 
     # --- Pergunta + blocos grandes ---
     $f.Controls.Add((Novo-Rotulo 'O que você precisa?' 22 144 14 -Negrito))
