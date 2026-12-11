@@ -1,12 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.8.0'
+$script:Versao = '2.9.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
+    'Novo botão "Visual" no alto da janela: escolha entre o visual fofo e o profissional.'
     'Nova opção em "Mais opções": renomear uma impressora.'
-    'Na primeira vez, procura sozinho em qual Wi-Fi a impressora está e conecta o computador nele.'
 )
 
 # ============================================================
@@ -237,6 +237,62 @@ $script:Cor = @{
     Laranja  = Cor 196 120 32
     Vermelho = Cor 196 64 92
     Roxo     = Cor 150 90 190
+    FaixaOk  = Cor 157 226 196
+    FaixaRuim = Cor 246 170 196
+    Bloco    = $null       # visual fofo: cada botão tem a sua cor
+    Destaque = $null
+}
+
+# --- Dois visuais: "fofo" (colorido, tons pastéis) e "profissional" (sóbrio) ---
+$ArqVisual = Join-Path $PastaConfig 'visual.txt'
+$script:CoresFofo = $script:Cor.Clone()
+$script:CoresProfissional = @{
+    Fundo    = Cor 244 246 249
+    Topo     = Cor 255 255 255
+    Texto    = Cor 32 41 54
+    Suave    = Cor 96 108 122
+    Menta    = Cor 222 242 232
+    Lavanda  = Cor 232 236 244
+    Pessego  = Cor 232 236 244
+    Ceu      = Cor 232 236 244
+    Amarelo  = Cor 250 243 222
+    Rosa     = Cor 251 228 228
+    Cinza    = Cor 228 232 238
+    Branco   = Cor 255 255 255
+    Verde    = Cor 22 128 72
+    Laranja  = Cor 180 100 20
+    Vermelho = Cor 190 40 50
+    Roxo     = Cor 24 90 170
+    FaixaOk  = Cor 22 128 72
+    FaixaRuim = Cor 190 40 50
+    Bloco    = Cor 255 255 255
+    Destaque = Cor 24 90 170
+}
+function Aplicar-Visual($qual) {
+    $script:Visual = 'fofo'
+    $base = $script:CoresFofo
+    if ($qual -eq 'profissional') { $script:Visual = 'profissional'; $base = $script:CoresProfissional }
+    foreach ($k in @($base.Keys)) { $script:Cor[$k] = $base[$k] }
+}
+function Visual-Profissional { return ($script:Visual -eq 'profissional') }
+$visualSalvo = 'fofo'
+if (Test-Path $ArqVisual) { $visualSalvo = "$(Get-Content $ArqVisual -Raw -ErrorAction SilentlyContinue)".Trim() }
+Aplicar-Visual $visualSalvo
+
+# Ícones de traço fino do próprio Windows para o visual profissional (no lugar dos emojis coloridos)
+$script:Glifos = @{
+    '🖨' = [char]0xE749; '✨' = [char]0xE771; '🎨' = [char]0xE790; '📄' = [char]0xE8A5; '➕' = [char]0xE710
+    '⚙' = [char]0xE713; '📋' = [char]0xE9D5; '📖' = [char]0xE81C; '⭐' = [char]0xE734; '📶' = [char]0xE701
+    '📌' = [char]0xE718; '🩺' = [char]0xE9D9; '👀' = [char]0xE890; '🔄' = [char]0xE72C; '🛠' = [char]0xE90F
+    '⬇' = [char]0xE896; '🗑' = [char]0xE74D; '✏' = [char]0xE70F; '💼' = [char]0xE821; '🌸' = [char]0xE790
+}
+$script:TemIconesWindows = $null
+function Tem-Icones-Windows {
+    if ($null -eq $script:TemIconesWindows) {
+        $script:TemIconesWindows = $false
+        try { $script:TemIconesWindows = [bool](@((New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }) -contains 'Segoe MDL2 Assets') } catch { }
+    }
+    return $script:TemIconesWindows
 }
 
 # --- Letras: uma família e uma escala só, para tudo ficar fácil de ler ---
@@ -2710,6 +2766,14 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
     $t = New-Object System.Windows.Forms.Panel
     $t.Size = New-Object System.Drawing.Size($largura, $altura)
     $t.Margin = New-Object System.Windows.Forms.Padding(0, 0, 12, 12)
+    $corTitulo = $script:Cor.Texto; $corSub = $script:Cor.Suave; $corIcone = $script:Cor.Texto
+    $fonteIcone = 'Segoe UI Emoji'
+    if (Visual-Profissional) {
+        $cor = $script:Cor.Bloco; $corIcone = $script:Cor.Roxo
+        if ($Destaque) { $cor = $script:Cor.Destaque; $corTitulo = $script:Cor.Branco; $corSub = Cor 214 228 245; $corIcone = $script:Cor.Branco }
+        $glifo = $script:Glifos["$emoji"]
+        if ($glifo -and (Tem-Icones-Windows)) { $emoji = "$glifo"; $fonteIcone = 'Segoe MDL2 Assets' }
+    }
     $t.BackColor = $cor
     $t.Cursor = [System.Windows.Forms.Cursors]::Hand
     $t.Tag = $valor
@@ -2720,18 +2784,18 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
     elseif ($largura -lt 320) { $tamEmoji = 18; $tamTitulo = $script:Tam.Corpo; $largIcone = 44; $xTexto = 52 }
     $ic = New-Object System.Windows.Forms.Label
     $ic.Text = $emoji
-    $ic.Font = New-Object System.Drawing.Font('Segoe UI Emoji', $tamEmoji)
+    $ic.Font = New-Object System.Drawing.Font($fonteIcone, $tamEmoji)
     $ic.AutoSize = $false
     $ic.TextAlign = 'MiddleCenter'
     $ic.Location = New-Object System.Drawing.Point(8, 0)
     $ic.Size = New-Object System.Drawing.Size($largIcone, $altura)
     $ic.BackColor = [System.Drawing.Color]::Transparent
-    $ic.ForeColor = $script:Cor.Texto
+    $ic.ForeColor = $corIcone
 
     $lt = New-Object System.Windows.Forms.Label
     $lt.Text = $titulo
     $lt.Font = Fonte $tamTitulo -Negrito
-    $lt.ForeColor = $script:Cor.Texto
+    $lt.ForeColor = $corTitulo
     $lt.BackColor = [System.Drawing.Color]::Transparent
     $lt.AutoSize = $false
     $lt.AutoEllipsis = $true
@@ -2744,7 +2808,7 @@ function Novo-Bloco($pai, $titulo, $sub, $cor, $emoji, $valor, $largura, $altura
     $ls = New-Object System.Windows.Forms.Label
     $ls.Text = $sub
     $ls.Font = Fonte $script:Tam.Corpo
-    $ls.ForeColor = $script:Cor.Suave
+    $ls.ForeColor = $corSub
     $ls.BackColor = [System.Drawing.Color]::Transparent
     $ls.AutoSize = $false
     $ySub = $yTitulo + $alturaTitulo
@@ -2980,10 +3044,10 @@ function Primeiro-Uso {
 function Pilula-Estado($pilula, $faixa, $estado) {
     if ($estado -eq 'ok') {
         $pilula.Text = '✓ Pronta para imprimir'; $pilula.BackColor = $script:Cor.Menta; $pilula.ForeColor = $script:Cor.Verde
-        $faixa.BackColor = Cor 157 226 196
+        $faixa.BackColor = $script:Cor.FaixaOk
     } elseif ($estado -eq 'ruim') {
         $pilula.Text = '✗ Não está respondendo'; $pilula.BackColor = $script:Cor.Rosa; $pilula.ForeColor = $script:Cor.Vermelho
-        $faixa.BackColor = Cor 246 170 196
+        $faixa.BackColor = $script:Cor.FaixaRuim
     } else {
         $pilula.Text = '… verificando'; $pilula.BackColor = $script:Cor.Cinza; $pilula.ForeColor = $script:Cor.Suave
         $faixa.BackColor = $script:Cor.Cinza
@@ -3120,7 +3184,8 @@ function Montar-Painel($lista, $portas, $filas = @{}) {
         $y += $altNome + 2
 
         if ($p.Default) {
-            $principal = Novo-Rotulo '♥ Impressora principal' 17 $y $script:Tam.Detalhe -cor $script:Cor.Roxo
+            $txtPrincipal = '♥ Impressora principal'; if (Visual-Profissional) { $txtPrincipal = '★ Impressora principal' }
+            $principal = Novo-Rotulo $txtPrincipal 17 $y $script:Tam.Detalhe -cor $script:Cor.Roxo
             $c.Controls.Add($principal)
             $y += $principal.PreferredHeight + 4
         }
@@ -3174,11 +3239,183 @@ function Montar-Painel($lista, $portas, $filas = @{}) {
     }
     $script:Cartoes.ResumeLayout()
 
-    if (Vigia-Ligado) { $script:InfoVigia.Text = '♥ Vigia ligado: cuidando da impressora o tempo todo' }
+    if (Vigia-Ligado) {
+        $script:InfoVigia.Text = '♥ Vigia ligado: cuidando da impressora o tempo todo'
+        if (Visual-Profissional) { $script:InfoVigia.Text = 'Vigia ligado: acompanhando a impressora o tempo todo' }
+    }
     else { $script:InfoVigia.Text = '' }
 
     Atualizar-Resumo
     if ($script:Pendentes.Count -gt 0) { $script:RelogioPing.Start() }
+}
+
+function Montar-Janela {
+    # --- Topo ---
+    $topo = New-Object System.Windows.Forms.Panel
+    $topo.Dock = 'Top'; $topo.Height = 130
+    $topo.BackColor = $script:Cor.Topo
+    $script:Form.Controls.Add($topo)
+    if (Visual-Profissional) {
+        $linha = New-Object System.Windows.Forms.Panel
+        $linha.Dock = 'Bottom'; $linha.Height = 1; $linha.BackColor = $script:Cor.Cinza
+        $topo.Controls.Add($linha)
+    }
+
+    # Botão para escolher o visual (fofo ou profissional)
+    $botaoVisual = New-Object System.Windows.Forms.Button
+    $botaoVisual.Text = '🎨  Visual'
+    if (Visual-Profissional) { $botaoVisual.Text = 'Visual' }
+    $botaoVisual.Font = Fonte $script:Tam.Detalhe -Negrito
+    $botaoVisual.Size = New-Object System.Drawing.Size(130, 34)
+    $botaoVisual.Location = New-Object System.Drawing.Point(788, 16)
+    $botaoVisual.FlatStyle = 'Flat'; $botaoVisual.FlatAppearance.BorderSize = 1
+    $botaoVisual.FlatAppearance.BorderColor = $script:Cor.Cinza
+    $botaoVisual.BackColor = $script:Cor.Branco; $botaoVisual.ForeColor = $script:Cor.Texto
+    $botaoVisual.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $botaoVisual.add_Click({ Escolher-Visual })
+    $script:Dicas.SetToolTip($botaoVisual, 'Escolher entre o visual fofo e o profissional')
+    $topo.Controls.Add($botaoVisual)
+
+    $script:Humor = 'pensando'
+    $script:Desenho = New-Object System.Windows.Forms.PictureBox
+    $script:Desenho.Location = New-Object System.Drawing.Point(22, 12)
+    $script:Desenho.Size = New-Object System.Drawing.Size(116, 106)
+    $script:Desenho.BackColor = [System.Drawing.Color]::Transparent
+    $script:Desenho.add_Paint({
+        param($s, $ev)
+        if (Visual-Profissional) { Desenhar-Marca $ev.Graphics } else { $ev.Graphics.TranslateTransform(3, 4); Desenhar-Impressora $ev.Graphics $script:Humor 1.0 }
+    })
+    $topo.Controls.Add($script:Desenho)
+
+    $topo.Controls.Add((Novo-Rotulo 'Consertar Impressora' 150 14 $script:Tam.Titulo -Negrito))
+    $script:Resumo = Novo-Rotulo 'Verificando suas impressoras...' 153 60 $script:Tam.Secao -Negrito -cor $script:Cor.Roxo
+    $topo.Controls.Add($script:Resumo)
+    $script:InfoVigia = Novo-Rotulo '' 155 96 $script:Tam.Detalhe -cor $script:Cor.Suave
+    $script:InfoVigia.AutoSize = $false
+    $script:InfoVigia.Size = New-Object System.Drawing.Size(520, 24)
+    $topo.Controls.Add($script:InfoVigia)
+    $linkVersao = New-Object System.Windows.Forms.LinkLabel
+    $linkVersao.Text = "versão $($script:Versao)  ·  ⬇ Procurar atualização"
+    $linkVersao.AutoSize = $true
+    $linkVersao.Font = Fonte $script:Tam.Detalhe
+    $linkVersao.LinkColor = $script:Cor.Roxo
+    $linkVersao.ActiveLinkColor = $script:Cor.Texto
+    $linkVersao.BackColor = [System.Drawing.Color]::Transparent
+    $linkVersao.Location = New-Object System.Drawing.Point(690, 100)
+    $linkVersao.add_LinkClicked({ Executar { Atualizar-Agora } })
+    $topo.Controls.Add($linkVersao)
+    $script:LinkVersao = $linkVersao
+    $script:Dicas.SetToolTip($linkVersao, 'Confere na internet se existe uma versão nova do programa')
+
+    # --- Pergunta + blocos grandes ---
+    $script:Form.Controls.Add((Novo-Rotulo 'O que você precisa?' 22 144 $script:Tam.Secao -Negrito))
+    $script:Blocos = New-Object System.Windows.Forms.FlowLayoutPanel
+    $script:Blocos.Location = New-Object System.Drawing.Point(22, 180)
+    $script:Blocos.Size = New-Object System.Drawing.Size(612, 384)
+    $script:Form.Controls.Add($script:Blocos)
+
+    $clique = { Executar $this.Tag }
+    [void](Novo-Bloco $script:Blocos 'Não está imprimindo' 'Clique aqui e eu conserto tudo sozinho.' $script:Cor.Menta '🖨' { Consertar-Amigavel } 600 104 $clique -Destaque)
+    [void](Novo-Bloco $script:Blocos 'Falhas ou listras' 'Teste e limpeza da cabeça de impressão.' $script:Cor.Lavanda '✨' { Manutencao } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Qualidade' 'Rápida, normal ou caprichada.' $script:Cor.Pessego '🎨' { Qualidade } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Página de teste' 'Para ver se está tudo bem.' $script:Cor.Amarelo '📄' { Pagina-Teste-Amigavel } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Instalar impressora' 'Eu encontro e instalo sozinho.' $script:Cor.Ceu '➕' { Procurar-Instalar } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Mais opções' 'Principal, vigia, drivers e outros ajustes.' $script:Cor.Cinza '⚙' { Mais-Opcoes } 600 64 $clique)
+
+    # --- Minhas impressoras ---
+    $script:Form.Controls.Add((Novo-Rotulo 'Minhas impressoras' 654 144 $script:Tam.Secao -Negrito))
+    $script:Cartoes = New-Object System.Windows.Forms.FlowLayoutPanel
+    $script:Cartoes.Location = New-Object System.Drawing.Point(654, 180)
+    $script:Cartoes.Size = New-Object System.Drawing.Size(270, 340)
+    $script:Cartoes.FlowDirection = 'TopDown'
+    $script:Cartoes.WrapContents = $false
+    $script:Cartoes.AutoScroll = $true
+    $script:Form.Controls.Add($script:Cartoes)
+    $atualizar = New-Object System.Windows.Forms.LinkLabel
+    $script:LinkAtualizar = $atualizar
+    $atualizar.Text = '↻ Atualizar impressoras'
+    $atualizar.AutoSize = $true
+    $atualizar.Font = Fonte $script:Tam.Corpo
+    $atualizar.Location = New-Object System.Drawing.Point(654, 530)
+    $atualizar.LinkColor = $script:Cor.Roxo
+    $atualizar.add_LinkClicked({ Atualizar-Painel })
+    $script:Form.Controls.Add($atualizar)
+
+    # --- O que estou fazendo ---
+    $script:Form.Controls.Add((Novo-Rotulo 'O que estou fazendo' 22 572 $script:Tam.Corpo -Negrito -cor $script:Cor.Suave))
+    $moldura = New-Object System.Windows.Forms.Panel
+    $moldura.Location = New-Object System.Drawing.Point(22, 598)
+    $moldura.Size = New-Object System.Drawing.Size(902, 80)
+    $moldura.BackColor = $script:Cor.Branco
+    $moldura.Padding = New-Object System.Windows.Forms.Padding(12, 8, 6, 4)
+    $script:Form.Controls.Add($moldura)
+    $script:Log = New-Object System.Windows.Forms.RichTextBox
+    $script:Log.Dock = 'Fill'
+    $script:Log.ReadOnly = $true
+    $script:Log.BorderStyle = 'None'
+    $script:Log.BackColor = $script:Cor.Branco
+    $script:Log.ForeColor = $script:Cor.Texto
+    $moldura.Controls.Add($script:Log)
+
+}
+
+# Marca sóbria para o visual profissional: quadrado azul com uma impressora branca
+function Desenhar-Marca($g) {
+    $g.SmoothingMode = 'AntiAlias'
+    $azul = New-Object System.Drawing.SolidBrush($script:Cor.Destaque)
+    $branco = New-Object System.Drawing.SolidBrush($script:Cor.Branco)
+    $caminho = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $x = 14; $y = 10; $l = 86; $r = 18
+    $caminho.AddArc($x, $y, $r, $r, 180, 90); $caminho.AddArc($x + $l - $r, $y, $r, $r, 270, 90)
+    $caminho.AddArc($x + $l - $r, $y + $l - $r, $r, $r, 0, 90); $caminho.AddArc($x, $y + $l - $r, $r, $r, 90, 90)
+    $caminho.CloseFigure()
+    $g.FillPath($azul, $caminho)
+    $g.FillRectangle($branco, 41, 26, 32, 14)                     # papel saindo
+    $g.FillRectangle($branco, 31, 43, 52, 26)                     # corpo
+    $g.FillRectangle($azul, 39, 58, 36, 4)                        # abertura
+    $g.FillRectangle($branco, 41, 64, 32, 16)                     # papel impresso
+    $g.FillRectangle($azul, 46, 69, 22, 2); $g.FillRectangle($azul, 46, 74, 16, 2)
+    $azul.Dispose(); $branco.Dispose(); $caminho.Dispose()
+}
+
+# Janelinha para escolher o visual; a troca acontece na hora, sem fechar o programa
+function Escolher-Visual {
+    if ($script:Ocupado) { Avisar 'Aguarde terminar o que estou fazendo e tente de novo.'; return }
+    $subFofo = 'Colorido, com tons pastéis e desenhos.'; $subPro = 'Sóbrio, com cores neutras e ícones discretos.'
+    if (Visual-Profissional) { $subPro += ' (em uso)' } else { $subFofo += ' (em uso)' }
+    $op = Escolher-Grande 'Qual visual você prefere?' 'Muda apenas a aparência; o programa funciona do mesmo jeito.' @(
+        @{ T = 'Fofo';         S = $subFofo; C = $script:Cor.Rosa;  I = '🌸'; V = 'fofo' },
+        @{ T = 'Profissional'; S = $subPro;  C = $script:Cor.Cinza; I = '💼'; V = 'profissional' }
+    )
+    if (-not $op -or $op -eq $script:Visual) { return }
+    Set-Content -Path $ArqVisual -Value $op
+    # Remonta a janela logo depois que este clique terminar
+    $script:VisualNovo = $op
+    $t = New-Object System.Windows.Forms.Timer
+    $t.Interval = 30
+    $t.add_Tick({
+        $this.Stop()
+        Trocar-Visual $script:VisualNovo
+        $this.Dispose()
+    })
+    $t.Start()
+}
+
+function Trocar-Visual($qual) {
+    $f = $script:Form
+    $script:RelogioPing.Stop()
+    Aplicar-Visual $qual
+    $f.SuspendLayout()
+    $antigos = @($f.Controls)
+    $f.Controls.Clear()
+    foreach ($c in $antigos) { try { $c.Dispose() } catch { } }
+    $script:CoresBase.Clear()
+    $f.BackColor = $script:Cor.Fundo
+    Montar-Janela
+    $f.ResumeLayout()
+    $nomeVisual = 'fofo'; if (Visual-Profissional) { $nomeVisual = 'profissional' }
+    Escrever "Visual $nomeVisual aplicado." $script:Cor.Texto
+    Atualizar-Painel
 }
 
 function Abrir-Janela {
@@ -3213,38 +3450,7 @@ function Abrir-Janela {
     $script:RelogioCarga.Interval = 80
     $script:RelogioCarga.add_Tick({ Conferir-Carga })
 
-    # --- Topo ---
-    $topo = New-Object System.Windows.Forms.Panel
-    $topo.Dock = 'Top'; $topo.Height = 130
-    $topo.BackColor = $script:Cor.Topo
-    $f.Controls.Add($topo)
-
-    $script:Humor = 'pensando'
-    $script:Desenho = New-Object System.Windows.Forms.PictureBox
-    $script:Desenho.Location = New-Object System.Drawing.Point(22, 12)
-    $script:Desenho.Size = New-Object System.Drawing.Size(116, 106)
-    $script:Desenho.BackColor = [System.Drawing.Color]::Transparent
-    $script:Desenho.add_Paint({ param($s, $ev) $ev.Graphics.TranslateTransform(3, 4); Desenhar-Impressora $ev.Graphics $script:Humor 1.0 })
-    $topo.Controls.Add($script:Desenho)
-
-    $topo.Controls.Add((Novo-Rotulo 'Consertar Impressora' 150 14 $script:Tam.Titulo -Negrito))
-    $script:Resumo = Novo-Rotulo 'Verificando suas impressoras...' 153 60 $script:Tam.Secao -Negrito -cor $script:Cor.Roxo
-    $topo.Controls.Add($script:Resumo)
-    $script:InfoVigia = Novo-Rotulo '' 155 96 $script:Tam.Detalhe -cor $script:Cor.Suave
-    $script:InfoVigia.AutoSize = $false
-    $script:InfoVigia.Size = New-Object System.Drawing.Size(520, 24)
-    $topo.Controls.Add($script:InfoVigia)
-    $linkVersao = New-Object System.Windows.Forms.LinkLabel
-    $linkVersao.Text = "versão $($script:Versao)  ·  ⬇ Procurar atualização"
-    $linkVersao.AutoSize = $true
-    $linkVersao.Font = Fonte $script:Tam.Detalhe
-    $linkVersao.LinkColor = $script:Cor.Roxo
-    $linkVersao.ActiveLinkColor = $script:Cor.Texto
-    $linkVersao.BackColor = [System.Drawing.Color]::Transparent
-    $linkVersao.Location = New-Object System.Drawing.Point(690, 100)
-    $linkVersao.add_LinkClicked({ Executar { Atualizar-Agora } })
-    $topo.Controls.Add($linkVersao)
-    $script:LinkVersao = $linkVersao
+    Montar-Janela
     # Se o vigia instalar uma versão nova com a janela aberta, avisa no topo
     $script:RelogioVersao = New-Object System.Windows.Forms.Timer
     $script:RelogioVersao.Interval = 60000
@@ -3257,57 +3463,6 @@ function Abrir-Janela {
         }
     })
     $script:RelogioVersao.Start()
-    $script:Dicas.SetToolTip($linkVersao, 'Confere na internet se existe uma versão nova do programa')
-
-    # --- Pergunta + blocos grandes ---
-    $f.Controls.Add((Novo-Rotulo 'O que você precisa?' 22 144 $script:Tam.Secao -Negrito))
-    $script:Blocos = New-Object System.Windows.Forms.FlowLayoutPanel
-    $script:Blocos.Location = New-Object System.Drawing.Point(22, 180)
-    $script:Blocos.Size = New-Object System.Drawing.Size(612, 384)
-    $f.Controls.Add($script:Blocos)
-
-    $clique = { Executar $this.Tag }
-    [void](Novo-Bloco $script:Blocos 'Não está imprimindo' 'Clique aqui e eu conserto tudo sozinho.' $script:Cor.Menta '🖨' { Consertar-Amigavel } 600 104 $clique -Destaque)
-    [void](Novo-Bloco $script:Blocos 'Falhas ou listras' 'Teste e limpeza da cabeça de impressão.' $script:Cor.Lavanda '✨' { Manutencao } 294 84 $clique)
-    [void](Novo-Bloco $script:Blocos 'Qualidade' 'Rápida, normal ou caprichada.' $script:Cor.Pessego '🎨' { Qualidade } 294 84 $clique)
-    [void](Novo-Bloco $script:Blocos 'Página de teste' 'Para ver se está tudo bem.' $script:Cor.Amarelo '📄' { Pagina-Teste-Amigavel } 294 84 $clique)
-    [void](Novo-Bloco $script:Blocos 'Instalar impressora' 'Eu encontro e instalo sozinho.' $script:Cor.Ceu '➕' { Procurar-Instalar } 294 84 $clique)
-    [void](Novo-Bloco $script:Blocos 'Mais opções' 'Principal, vigia, drivers e outros ajustes.' $script:Cor.Cinza '⚙' { Mais-Opcoes } 600 64 $clique)
-
-    # --- Minhas impressoras ---
-    $f.Controls.Add((Novo-Rotulo 'Minhas impressoras' 654 144 $script:Tam.Secao -Negrito))
-    $script:Cartoes = New-Object System.Windows.Forms.FlowLayoutPanel
-    $script:Cartoes.Location = New-Object System.Drawing.Point(654, 180)
-    $script:Cartoes.Size = New-Object System.Drawing.Size(270, 340)
-    $script:Cartoes.FlowDirection = 'TopDown'
-    $script:Cartoes.WrapContents = $false
-    $script:Cartoes.AutoScroll = $true
-    $f.Controls.Add($script:Cartoes)
-    $atualizar = New-Object System.Windows.Forms.LinkLabel
-    $script:LinkAtualizar = $atualizar
-    $atualizar.Text = '↻ Atualizar impressoras'
-    $atualizar.AutoSize = $true
-    $atualizar.Font = Fonte $script:Tam.Corpo
-    $atualizar.Location = New-Object System.Drawing.Point(654, 530)
-    $atualizar.LinkColor = $script:Cor.Roxo
-    $atualizar.add_LinkClicked({ Atualizar-Painel })
-    $f.Controls.Add($atualizar)
-
-    # --- O que estou fazendo ---
-    $f.Controls.Add((Novo-Rotulo 'O que estou fazendo' 22 572 $script:Tam.Corpo -Negrito -cor $script:Cor.Suave))
-    $moldura = New-Object System.Windows.Forms.Panel
-    $moldura.Location = New-Object System.Drawing.Point(22, 598)
-    $moldura.Size = New-Object System.Drawing.Size(902, 80)
-    $moldura.BackColor = $script:Cor.Branco
-    $moldura.Padding = New-Object System.Windows.Forms.Padding(12, 8, 6, 4)
-    $f.Controls.Add($moldura)
-    $script:Log = New-Object System.Windows.Forms.RichTextBox
-    $script:Log.Dock = 'Fill'
-    $script:Log.ReadOnly = $true
-    $script:Log.BorderStyle = 'None'
-    $script:Log.BackColor = $script:Cor.Branco
-    $script:Log.ForeColor = $script:Cor.Texto
-    $moldura.Controls.Add($script:Log)
 
     $f.add_Shown({
         Escrever 'Olá! Escolha acima o que você precisa.' $script:Cor.Texto
