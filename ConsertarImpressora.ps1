@@ -5,7 +5,7 @@ $script:Versao = '2.15.0'
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'O botão "Instalar impressora" agora abre a tela de impressoras do próprio Windows, que é mais simples.'
+    'Os botões "Instalar impressora" e "Remover uma impressora" agora abrem a tela de impressoras do próprio Windows, que é mais simples.'
 )
 
 # ============================================================
@@ -2735,6 +2735,17 @@ function Renomear-Impressora {
     Ok """$antigo"" agora se chama ""$novo""."
 }
 
+# "Remover uma impressora": abre a tela de impressoras do Windows
+function Remover-Pela-Tela-Windows {
+    Titulo 'Remover impressora pela tela do Windows'
+    Start-Process 'ms-settings:printers'
+    Info 'Abri a tela de impressoras do Windows.'
+    Info '1. Clique na impressora que você deseja remover.'
+    Info '2. Clique em "Remover" e confirme.'
+    Info 'A impressora não é afetada, e você pode instalá-la novamente quando quiser em "Instalar impressora".'
+    Registrar 'Tela de impressoras do Windows aberta para remover uma impressora.'
+}
+
 function Remover-Impressora {
     $lista = Get-Impressoras
     if ($lista.Count -eq 0) { Avisar 'Não há nenhuma impressora instalada para remover.'; return }
@@ -3191,7 +3202,7 @@ function Mais-Opcoes {
         @{ T = 'Abrir configurações da impressora'; S = 'A janela completa da própria impressora.';         C = $script:Cor.Cinza;   I = '⚙'; V = 'config' },
         @{ T = 'Procurar atualização do programa'; S = "Você está com a versão $($script:Versao)."; C = $script:Cor.Ceu; I = '⬇'; V = 'atualizar' },
         @{ T = 'Renomear uma impressora';         S = 'Troca o nome com que ela aparece no computador.';   C = $script:Cor.Pessego; I = '✏'; V = 'renomear' },
-        @{ T = 'Remover uma impressora';          S = 'Remove do computador uma impressora que você não usa mais.'; C = $script:Cor.Rosa; I = '🗑'; V = 'remover' }
+        @{ T = 'Remover uma impressora';          S = 'Abre a tela de impressoras do Windows para remover uma impressora.'; C = $script:Cor.Rosa; I = '🗑'; V = 'remover' }
     ) -TextoExtra 'Desinstalar o programa' -ValorExtra 'desinstalar'
     switch ($op) {
         'principal' { Escolher-Principal }
@@ -3200,7 +3211,7 @@ function Mais-Opcoes {
         'drivers'   { Atualizar-Drivers }
         'correcoes' { Correcoes-Permanentes }
         'renomear'  { Renomear-Impressora }
-        'remover'   { Remover-Impressora }
+        'remover'   { Remover-Pela-Tela-Windows }
         'desinstalar' {
             if (Desinstalar-Programa) {
                 $script:Fechando = $true
