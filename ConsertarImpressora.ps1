@@ -1,12 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.9.1'
+$script:Versao = '2.10.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Novo botão "Visual" no alto da janela: escolha entre o visual fofo e o profissional.'
-    'Nova opção em "Mais opções": renomear uma impressora.'
+    'No visual profissional, o ícone do programa também muda: na barra de tarefas, perto do relógio e na lista de aplicativos.'
+    'Botão "Visual" com espaços mais equilibrados.'
 )
 
 # ============================================================
@@ -2060,7 +2060,8 @@ function Iniciar-Vigia {
     Registrar-Desinstalador
 
     $script:Icone = New-Object System.Windows.Forms.NotifyIcon
-    $script:Icone.Icon = Icone-Fofo
+    $script:Icone.Icon = Icone-Do-Visual 16
+    Aplicar-Icones-Do-Sistema
     $script:Icone.Text = 'Vigia da impressora'
     $script:Icone.Visible = $true
     if ($Reiniciando) {
@@ -2155,6 +2156,21 @@ function Iniciar-Vigia {
     })
     $script:RelogioAtualizacao.Start()
 
+    # Quando o visual muda na janela, o ícone perto do relógio muda junto
+    $script:RelogioVisual = New-Object System.Windows.Forms.Timer
+    $script:RelogioVisual.Interval = 3000
+    $script:RelogioVisual.add_Tick({
+        $v = 'fofo'
+        if (Test-Path $ArqVisual) { $v = "$(Get-Content $ArqVisual -Raw -ErrorAction SilentlyContinue)".Trim() }
+        if ($v -ne 'profissional') { $v = 'fofo' }
+        if ($v -ne $script:Visual) {
+            Aplicar-Visual $v
+            try { $script:Icone.Icon = Icone-Do-Visual 16 } catch { }
+            Aplicar-Icones-Do-Sistema
+        }
+    })
+    $script:RelogioVisual.Start()
+
     [System.Windows.Forms.Application]::Run()
     exit
 }
@@ -2244,6 +2260,64 @@ function Icone-Fofo {
     } catch {
         return [System.Drawing.SystemIcons]::Application
     }
+}
+
+# Ícone do visual profissional: gerado pelo próprio programa (vários tamanhos, nítido em todo lugar)
+$ArqIconePro = Join-Path $PastaConfig 'icone-profissional.ico'
+function Criar-Icone-Profissional {
+    $tamanhos = @(16, 20, 24, 32, 40, 48, 64, 256)
+    $imagens = @()
+    foreach ($t in $tamanhos) {
+        $bmp = New-Object System.Drawing.Bitmap($t, $t, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $g.ScaleTransform(($t / 86.0), ($t / 86.0))
+        $g.TranslateTransform(-14, -10)
+        Desenhar-Marca $g
+        $g.Dispose()
+        $ms = New-Object System.IO.MemoryStream
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+        $imagens += , $ms.ToArray()
+    }
+    $saida = New-Object System.IO.MemoryStream
+    $w = New-Object System.IO.BinaryWriter($saida)
+    $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$tamanhos.Count)
+    $posicao = 6 + 16 * $tamanhos.Count
+    for ($n = 0; $n -lt $tamanhos.Count; $n++) {
+        $lado = $tamanhos[$n] % 256
+        $w.Write([byte]$lado); $w.Write([byte]$lado); $w.Write([byte]0); $w.Write([byte]0)
+        $w.Write([uint16]1); $w.Write([uint16]32)
+        $w.Write([uint32]$imagens[$n].Length); $w.Write([uint32]$posicao)
+        $posicao += $imagens[$n].Length
+    }
+    foreach ($img in $imagens) { $w.Write($img) }
+    $w.Flush()
+    [IO.File]::WriteAllBytes($ArqIconePro, $saida.ToArray())
+    $w.Dispose()
+}
+
+function Icone-Do-Visual($tamanho = 32) {
+    if (Visual-Profissional) {
+        try {
+            if (-not (Test-Path $ArqIconePro)) { Criar-Icone-Profissional }
+            return New-Object System.Drawing.Icon($ArqIconePro, $tamanho, $tamanho)
+        } catch { }
+    }
+    return Icone-Fofo
+}
+
+# Nome e ícone na lista de aplicativos do Windows e nos avisos perto do relógio, conforme o visual
+function Aplicar-Icones-Do-Sistema {
+    $icone = Join-Path $PastaConfig 'icone.ico'
+    $exibir = "$($script:ExePrograma),0"
+    if ((Visual-Profissional) -and (Test-Path $ArqIconePro)) { $icone = $ArqIconePro; $exibir = $ArqIconePro }
+    try {
+        $chaveId = 'HKCU:\Software\Classes\AppUserModelId\ConsertarImpressora'
+        if (-not (Test-Path $chaveId)) { New-Item -Path $chaveId -Force | Out-Null }
+        if (Test-Path $icone) { Set-ItemProperty -Path $chaveId -Name 'IconUri' -Value $icone }
+    } catch { }
+    try { if (Test-Path $ChaveDesinstalar) { Set-ItemProperty -Path $ChaveDesinstalar -Name 'DisplayIcon' -Value $exibir } } catch { }
 }
 
 # ============================================================
@@ -2664,7 +2738,7 @@ function Confirmar-Desinstalacao {
     $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.TopMost = $true
     $f.BackColor = $script:Cor.Fundo
     $f.Font = Fonte $script:Tam.Corpo
-    $f.Icon = Icone-Fofo
+    $f.Icon = Icone-Do-Visual
 
     $titulo = 'Deseja desinstalar o Consertar Impressora?'
     $l = New-Object System.Windows.Forms.Label
@@ -3263,8 +3337,8 @@ function Montar-Janela {
 
     # Botão para escolher o visual (fofo ou profissional): desenhado à mão, arredondado e nítido
     $botaoVisual = New-Object System.Windows.Forms.PictureBox
-    $botaoVisual.Size = New-Object System.Drawing.Size(132, 38)
-    $botaoVisual.Location = New-Object System.Drawing.Point(786, 14)
+    $botaoVisual.Size = New-Object System.Drawing.Size(124, 38)
+    $botaoVisual.Location = New-Object System.Drawing.Point(794, 16)
     $botaoVisual.BackColor = [System.Drawing.Color]::Transparent
     $botaoVisual.Cursor = [System.Windows.Forms.Cursors]::Hand
     $botaoVisual.Tag = $false
@@ -3380,17 +3454,20 @@ function Desenhar-Botao-Visual($g, $w, $h, $emCima) {
     $caneta = New-Object System.Drawing.Pen($borda, 1.5)
     $g.FillPath($pincel, $caminho)
     $g.DrawPath($caneta, $caminho)
-    # paletinha: três bolinhas
-    $cx = 24; $cy = [int]($h / 2)
+    # paletinha (três bolinhas) e texto centralizados juntos no botão
+    $fonte = Fonte $script:Tam.Corpo -Negrito
+    $rotulo = 'Visual  ▾'
+    $largTexto = [System.Windows.Forms.TextRenderer]::MeasureText($g, $rotulo, $fonte, (New-Object System.Drawing.Size(500, $h)), [System.Windows.Forms.TextFormatFlags]::NoPadding).Width
+    $inicio = [int](($w - (20 + 9 + $largTexto)) / 2)
+    $cx = $inicio + 10; $cy = [int]($h / 2)
     $pos = @(@(-6, -3), @(0, 4), @(6, -3))
     for ($n = 0; $n -lt 3; $n++) {
         $b = New-Object System.Drawing.SolidBrush($pontos[$n])
         $g.FillEllipse($b, ($cx + $pos[$n][0] - 4), ($cy + $pos[$n][1] - 4), 8, 8)
         $b.Dispose()
     }
-    $fonte = Fonte $script:Tam.Corpo -Negrito
-    $area = New-Object System.Drawing.Rectangle(40, 0, ($w - 50), $h)
-    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Visual  ▾', $fonte, $area, $texto,
+    $area = New-Object System.Drawing.Rectangle(($inicio + 29), 0, ($largTexto + 6), $h)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $rotulo, $fonte, $area, $texto,
         ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::NoPadding))
     $fonte.Dispose(); $pincel.Dispose(); $caneta.Dispose(); $caminho.Dispose()
 }
@@ -3398,8 +3475,8 @@ function Desenhar-Botao-Visual($g, $w, $h, $emCima) {
 # Marca sóbria para o visual profissional: quadrado azul com uma impressora branca
 function Desenhar-Marca($g) {
     $g.SmoothingMode = 'AntiAlias'
-    $azul = New-Object System.Drawing.SolidBrush($script:Cor.Destaque)
-    $branco = New-Object System.Drawing.SolidBrush($script:Cor.Branco)
+    $azul = New-Object System.Drawing.SolidBrush((Cor 24 90 170))
+    $branco = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
     $caminho = New-Object System.Drawing.Drawing2D.GraphicsPath
     $x = 14; $y = 10; $l = 86; $r = 18
     $caminho.AddArc($x, $y, $r, $r, 180, 90); $caminho.AddArc($x + $l - $r, $y, $r, $r, 270, 90)
@@ -3442,6 +3519,8 @@ function Trocar-Visual($qual) {
     $script:RelogioPing.Stop()
     Aplicar-Visual $qual
     $f.SuspendLayout()
+    $f.Icon = Icone-Do-Visual
+    Aplicar-Icones-Do-Sistema
     $antigos = @($f.Controls)
     $f.Controls.Clear()
     foreach ($c in $antigos) { try { $c.Dispose() } catch { } }
@@ -3476,7 +3555,8 @@ function Abrir-Janela {
     $f.MaximizeBox = $false
     $f.BackColor = $script:Cor.Fundo
     $f.Font = Fonte $script:Tam.Corpo
-    $f.Icon = Icone-Fofo
+    $f.Icon = Icone-Do-Visual
+    Aplicar-Icones-Do-Sistema
     $script:Dicas = New-Object System.Windows.Forms.ToolTip
     $script:Pendentes = New-Object System.Collections.ArrayList
     $script:RelogioPing = New-Object System.Windows.Forms.Timer
