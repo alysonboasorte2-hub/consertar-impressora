@@ -1,6 +1,6 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.11.1'
+$script:Versao = '2.11.2'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
@@ -9,6 +9,7 @@ $script:Novidades = @(
     'Se o computador nunca entrou no Wi-Fi da impressora, pede a senha uma vez só.'
     'O vigia reconecta o Wi-Fi sozinho se ele cair.'
     'Conexão ao Wi-Fi mais insistente, inclusive no Windows 11 com a Localização desligada.'
+    'Corrige o erro que impedia o programa de abrir na versão 2.11.1.'
 )
 
 # ============================================================
@@ -206,6 +207,10 @@ function Procurar-Atualizacao {
         $temp = "$ArqInstalado.novo"
         [IO.File]::WriteAllBytes($temp, $dados)
         if ((Versao-De-Arquivo $temp) -ne $remota) { Remove-Item $temp -Force; Registrar 'ATUALIZAÇÃO RECUSADA: versão diferente da anunciada.'; return $null }
+        # Proteção extra: só instala se o programa novo não tiver nenhum erro de escrita
+        $tokens = $null; $erros = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($temp, [ref]$tokens, [ref]$erros)
+        if (@($erros).Count -gt 0) { Remove-Item $temp -Force; Registrar "ATUALIZAÇÃO RECUSADA: a versão $remota tem um erro."; return $null }
         Move-Item -Path $temp -Destination $ArqInstalado -Force
         Registrar "Atualizado para a versão $remota"
         return $remota
@@ -717,7 +722,8 @@ function Redes-Salvas {
 function Redes-Visiveis {
     $saida = @(netsh.exe wlan show networks mode=bssid)
     $script:WiFiSemLocalizacao = [bool](($saida -join ' ') -match '(?i)location|localiza')
-    @(foreach ($l in $saida) { if ($l -match '^SSID \d+\s*:\s*(.+?)\s*$') { $Matches[1] } } | Select-Object -Unique)
+    $redes = @(foreach ($l in $saida) { if ($l -match '^SSID \d+\s*:\s*(.+?)\s*$') { $Matches[1] } })
+    return @($redes | Select-Object -Unique)
 }
 
 # Guarda a rede em que a impressora está funcionando
