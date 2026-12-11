@@ -1,12 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.13.0'
+$script:Versao = '2.14.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Antes de consertar, o programa lembra de conectar o computador ao Wi-Fi da impressora.'
-    'Se uma versão nova não conseguir abrir, o programa volta sozinho para a última versão que funcionava.'
+    'Corrigido: em alguns computadores, a impressão saía com símbolos estranhos e a folha quase em branco.'
+    'Se isso já aconteceu aí, clique em "Não está imprimindo", e o programa arruma a conexão sozinho.'
 )
 
 # ============================================================
@@ -647,11 +647,30 @@ function Reencontrar($p) {
     return $null
 }
 
+# Driver universal do Windows (IPP ou Mopria): ele só imprime pela conexão IPP.
+# Pela conexão direta (porta 9100), a folha sai quase em branco, com símbolos estranhos.
+function Driver-Pede-IPP($p) { return ("$($p.DriverName)" -match '(?i)\bIPP\b|Mopria') }
+
+function Porta-Aberta($ip, $porta, $ms = 2000) {
+    $c = New-Object System.Net.Sockets.TcpClient
+    try {
+        $t = $c.ConnectAsync($ip, $porta)
+        $limite = (Get-Date).AddMilliseconds($ms)
+        while (-not $t.IsCompleted -and (Get-Date) -lt $limite) { Start-Sleep -Milliseconds 100; Respirar }
+        return ($t.IsCompleted -and -not $t.IsFaulted -and $c.Connected)
+    } catch { return $false } finally { $c.Close() }
+}
+
 function Trocar-IP($p, $ip) {
-    if ($p.DriverName -like '*IPP*' -or $p.PortName -match '^https?://') {
+    if ((Driver-Pede-IPP $p) -or $p.PortName -match '^https?://') {
+        # Só apaga e recria a impressora se a conexão IPP responder; senão, ela poderia sumir
+        if (-not (Porta-Aberta $ip 631)) { Registrar """$($p.Name)"": a conexão IPP não respondeu no IP $ip; nada foi trocado."; return $false }
         $nome = $p.Name
+        $eraPadrao = [bool](Get-Cim $nome).Default
         Remove-Printer -Name $nome
         Add-Printer -Name $nome -IppURL "http://$($ip):631/ipp/print"
+        Esperar-Impressora $nome 25 | Out-Null
+        if ($eraPadrao) { Definir-Padrao $nome | Out-Null }
     } else {
         $nomePorta = "IP_$ip"
         if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
@@ -662,6 +681,20 @@ function Trocar-IP($p, $ip) {
     if ($agora -and (IP-Da-Impressora $agora) -eq $ip) {
         Lembrar-MAC $p.Name $ip
         Registrar """$($p.Name)"" mudou para o IP $ip"
+        return $true
+    }
+    return $false
+}
+
+# Corrige a impressora que ficou com o driver universal na conexão direta (porta 9100).
+# Devolve $true se corrigiu, $false se tentou e não conseguiu, $null se não havia nada a corrigir.
+function Corrigir-Driver-Universal($p) {
+    if (-not (Driver-Pede-IPP $p)) { return $null }
+    if ($p.PortName -match '^https?://' -or $p.PortName -like 'WSD*' -or $p.PortName -like 'USB*') { return $null }
+    $ip = IP-Da-Impressora $p
+    if (-not $ip) { return $null }
+    if (Trocar-IP $p $ip) {
+        Registrar """$($p.Name)"": o driver universal estava na conexão direta; passou para a conexão IPP."
         return $true
     }
     return $false
@@ -970,6 +1003,20 @@ function Consertar-Inteligente([switch]$Completo) {
         $fisico = Erro-Fisico $cim
         if ($fisico) { Aviso "A impressora $fisico"; [void]$pendencias.Add("$($p.Name) $fisico") }
 
+        # Driver universal na conexão direta: a folha sai quase em branco, com símbolos estranhos
+        if ($temRede) {
+            $corrigiu = Corrigir-Driver-Universal $p
+            if ($corrigiu -eq $true) {
+                Ok 'A conexão estava errada para o driver desta impressora e foi corrigida.'
+                [void]$achados.Add("$($p.Name) estava com uma conexão que fazia a impressão sair com símbolos estranhos. A conexão foi corrigida.")
+                $precisaReiniciar = $true
+                $p = Get-Printer -Name $p.Name
+            } elseif ($corrigiu -eq $false) {
+                Aviso 'A conexão desta impressora pode fazer a impressão sair com símbolos estranhos.'
+                [void]$pendencias.Add("Se a impressão da $($p.Name) sair com símbolos estranhos, remova a impressora em ""Mais opções"" e instale de novo em ""Instalar impressora"".")
+            }
+        }
+
         # Conexão
         $ip = IP-Da-Impressora $p
         if ($ip -and $temRede) {
@@ -1131,14 +1178,23 @@ function Ligar-Por-IP {
         if (-not (Perguntar "A impressora não respondeu no IP $ip.`n`nDeseja configurar mesmo assim?")) { return }
     } else { Ok 'A impressora respondeu.' }
 
-    $nomePorta = "IP_$ip"
-    if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
-    if (-not (Get-PrinterPort -Name $nomePorta)) { Erro 'Não foi possível criar a conexão pelo IP.'; return }
-    Desligar-SNMP $nomePorta | Out-Null
-    Set-Printer -Name $p.Name -PortName $nomePorta
-    Restart-Service Spooler -Force
-    Start-Sleep -Seconds 3; Respirar
-    if ((Get-Printer -Name $p.Name).PortName -eq $nomePorta) {
+    if (Driver-Pede-IPP $p) {
+        # Driver universal do Windows: só imprime pela conexão IPP (pela direta, sairiam símbolos estranhos)
+        Info 'Esta impressora usa o driver universal do Windows. Ligando pela conexão certa para ele...'
+        $ligou = Trocar-IP $p $ip
+        Restart-Service Spooler -Force
+        Start-Sleep -Seconds 3; Respirar
+    } else {
+        $nomePorta = "IP_$ip"
+        if (-not (Get-PrinterPort -Name $nomePorta)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
+        if (-not (Get-PrinterPort -Name $nomePorta)) { Erro 'Não foi possível criar a conexão pelo IP.'; return }
+        Desligar-SNMP $nomePorta | Out-Null
+        Set-Printer -Name $p.Name -PortName $nomePorta
+        Restart-Service Spooler -Force
+        Start-Sleep -Seconds 3; Respirar
+        $ligou = ((Get-Printer -Name $p.Name).PortName -eq $nomePorta)
+    }
+    if ($ligou) {
         Ok """$($p.Name)"" agora está ligada direto pelo IP $ip."
         Lembrar-MAC $p.Name $ip
         Info 'Se o roteador trocar o IP, o programa encontrará a impressora novamente.'
@@ -2005,6 +2061,17 @@ function Checar-Vigia {
         } else { $script:Avisadas.Remove($chaveFila) }
         $ip = IP-Da-Impressora $p
         if (-not $ip -or -not $temRede) { continue }
+        # Driver universal na conexão direta: corrige uma vez (se não der, não insiste)
+        $chaveDriver = "driver:$($p.Name)"
+        if (-not $script:Avisadas.ContainsKey($chaveDriver)) {
+            $corrigiu = Corrigir-Driver-Universal $p
+            if ($corrigiu -eq $true) {
+                $eventos += "$($p.Name) estava com uma conexão que fazia a impressão sair com símbolos estranhos. A conexão foi corrigida."
+                $p = Get-Printer -Name $p.Name
+                $ip = IP-Da-Impressora $p
+                if (-not $ip) { continue }
+            } elseif ($corrigiu -eq $false) { $script:Avisadas[$chaveDriver] = $true }
+        }
         if (Responde $ip) {
             $script:Sumidas.Remove($p.Name)
             $script:Avisadas.Remove($p.Name)
