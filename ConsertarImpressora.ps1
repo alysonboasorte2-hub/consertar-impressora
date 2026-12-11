@@ -1,11 +1,11 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.6.0'
+$script:Versao = '2.7.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Ao clicar em "Não está imprimindo", se o computador estiver fora do Wi-Fi da impressora, eu conecto sozinho.'
+    'Ajustes de segurança para os antivírus não confundirem o programa com vírus.'
 )
 
 # ============================================================
@@ -25,7 +25,7 @@ if (-not $ehAdmin) {
     if ($Boasvindas) { $argsExtra += ' -Boasvindas' }
     if ($Reiniciando) { $argsExtra += ' -Reiniciando' }
     if ($Desinstalar) { $argsExtra += ' -Desinstalar' }
-    Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`"$argsExtra"
+    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"$argsExtra"
     exit
 }
 
@@ -36,18 +36,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
 
-# Identidade própria na barra de tarefas: mostra a impressorinha em vez do ícone do PowerShell.
-# (Precisa vir antes de qualquer janela aparecer.)
-try {
-    [void][System.Reflection.Assembly]::Load([Convert]::FromBase64String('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'))
-    # Nome e ícone que o Windows mostra nos avisos (perto do relógio)
-    $chaveId = 'HKCU:\Software\Classes\AppUserModelId\ConsertarImpressora'
-    if (-not (Test-Path $chaveId)) { New-Item -Path $chaveId -Force | Out-Null }
-    Set-ItemProperty -Path $chaveId -Name 'DisplayName' -Value 'Consertar Impressora'
-    $iconeAviso = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ConsertarImpressora\icone.ico'
-    if (Test-Path $iconeAviso) { Set-ItemProperty -Path $chaveId -Name 'IconUri' -Value $iconeAviso }
-    [void][ConsertarJanela]::DefinirId('ConsertarImpressora')
-} catch { }
+# A identidade própria na barra de tarefas e nos avisos (nome e ícone) é feita pelo Consertar Impressora.exe.
 
 $PastaConfig  = Join-Path $env:ProgramData 'ConsertarImpressora'
 $ArqHistorico = Join-Path $PastaConfig 'historico.txt'
@@ -108,7 +97,7 @@ function Iniciar-Programa([string]$argumentos = '') {
         if ($argumentos.Trim()) { Start-Process -FilePath $script:ExePrograma -ArgumentList $argumentos.Trim() }
         else { Start-Process -FilePath $script:ExePrograma }
     } else {
-        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ArqInstalado`" $argumentos"
+        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$ArqInstalado`" $argumentos"
     }
 }
 
@@ -134,31 +123,6 @@ function Remover-Atalhos-Antigos {
             Registrar-Cedo "Atalho removido: $atalho"
         }
         if (Test-Path -LiteralPath $pastaAntiga) { Remove-Item -LiteralPath $pastaAntiga -Recurse -Force -ErrorAction SilentlyContinue }
-    } catch { }
-}
-# Cópias antigas do "Consertar Impressora.exe" (nos Downloads, na Área de Trabalho...) ainda criam atalhos e abrem
-# a versão velha. Troca todas pela versão atual: abrir qualquer uma delas passa a abrir o programa novo.
-function Substituir-Copias-Antigas {
-    try {
-        if (-not (Test-Path -LiteralPath $script:ExePrograma)) { return }
-        $atual = Get-Item -LiteralPath $script:ExePrograma
-        $vAtual = [version]$atual.VersionInfo.FileVersion
-        $bytes = $null
-        $pastas = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'),
-            (Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('MyDocuments'),
-            (Join-Path $env:LOCALAPPDATA 'ConsertarImpressora'))
-        foreach ($pasta in $pastas) {
-            if (-not $pasta -or -not (Test-Path -LiteralPath $pasta)) { continue }
-            foreach ($arq in @(Get-ChildItem -LiteralPath $pasta -Filter '*.exe' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue)) {
-                if ($arq.FullName -eq $atual.FullName -or $arq.VersionInfo.ProductName -ne 'Consertar Impressora') { continue }
-                $v = $null
-                try { $v = [version]$arq.VersionInfo.FileVersion } catch { continue }
-                if ($v -ge $vAtual) { continue }
-                if (-not $bytes) { $bytes = [IO.File]::ReadAllBytes($atual.FullName) }
-                Trocar-Arquivo $arq.FullName $bytes
-                Registrar-Cedo "Cópia antiga do programa atualizada: $($arq.FullName) (era $v)"
-            }
-        }
     } catch { }
 }
 
@@ -208,35 +172,6 @@ function Assinatura-Valida([byte[]]$dados, [byte[]]$assinatura) {
     }
 }
 
-function Mesmos-Bytes([byte[]]$a, [byte[]]$b) {
-    if ($a.Length -ne $b.Length) { return $false }
-    $h = [System.Security.Cryptography.SHA256]::Create()
-    return ([Convert]::ToBase64String($h.ComputeHash($a)) -eq [Convert]::ToBase64String($h.ComputeHash($b)))
-}
-
-# Troca um .exe, mesmo que ele esteja aberto (o Windows deixa renomear um programa em uso)
-function Trocar-Arquivo($destino, [byte[]]$dados) {
-    if (Test-Path -LiteralPath $destino) {
-        if (Mesmos-Bytes ([IO.File]::ReadAllBytes($destino)) $dados) { return }
-        $velho = "$destino.velho"
-        Remove-Item -LiteralPath $velho -Force -ErrorAction SilentlyContinue
-        try { Remove-Item -LiteralPath $destino -Force -ErrorAction Stop } catch { Move-Item -LiteralPath $destino -Destination $velho -Force }
-    }
-    [IO.File]::WriteAllBytes($destino, $dados)
-}
-
-# Baixa o "Consertar Impressora.exe" novo, confere a assinatura e instala
-function Atualizar-Exe($web) {
-    try {
-        $quebra = '?x=' + (Get-Date).Ticks
-        $dados = $web.DownloadData("$script:EnderecoAtualizacao/Consertar%20Impressora.exe$quebra")
-        $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/Consertar%20Impressora.exe.sig$quebra")).Trim())
-        if (-not (Assinatura-Valida $dados $assinatura)) { Registrar 'ATUALIZAÇÃO DO .EXE RECUSADA: assinatura errada.'; return }
-        Trocar-Arquivo $script:ExePrograma $dados
-        Substituir-Copias-Antigas
-    } catch { }
-}
-
 # Procura versão nova na internet. Devolve a versão instalada, ou $null se não houve atualização.
 function Procurar-Atualizacao {
     $script:FalhaAtualizacao = $false
@@ -249,10 +184,7 @@ function Procurar-Atualizacao {
         $instalada = Versao-De-Arquivo $ArqInstalado
         $minha = [version]$script:Versao
         if ($instalada -lt $minha) { $instalada = $minha }
-        if ($remota -le $instalada) {
-            if (-not (Test-Path -LiteralPath $script:ExePrograma)) { Atualizar-Exe $web }
-            return $null
-        }
+        if ($remota -le $instalada) { return $null }
 
         $dados = $web.DownloadData("$script:EnderecoAtualizacao/ConsertarImpressora.ps1$quebra")
         $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/ConsertarImpressora.ps1.sig$quebra")).Trim())
@@ -265,7 +197,6 @@ function Procurar-Atualizacao {
         if ((Versao-De-Arquivo $temp) -ne $remota) { Remove-Item $temp -Force; Registrar 'ATUALIZAÇÃO RECUSADA: versão diferente da anunciada.'; return $null }
         Move-Item -Path $temp -Destination $ArqInstalado -Force
         Registrar "Atualizado para a versão $remota"
-        Atualizar-Exe $web
         return $remota
     } catch {
         $script:FalhaAtualizacao = $true
@@ -2056,7 +1987,6 @@ function Iniciar-Vigia {
     $script:Avisadas = @{}
     Corrigir-Inicio
     Registrar-Desinstalador
-    Substituir-Copias-Antigas
 
     $script:Icone = New-Object System.Windows.Forms.NotifyIcon
     $script:Icone.Icon = Icone-Fofo
