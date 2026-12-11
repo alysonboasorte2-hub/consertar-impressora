@@ -1,11 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.7.0'
+$script:Versao = '2.7.1'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
     'Ajustes de segurança para os antivírus não confundirem o programa com vírus.'
+    'Apaga os arquivos "Consertar Impressora.exe.velho" que as versões antigas deixavam.'
 )
 
 # ============================================================
@@ -121,6 +122,14 @@ function Remover-Atalhos-Antigos {
             if (-not (Test-Path -LiteralPath $atalho)) { continue }
             Remove-Item -LiteralPath $atalho -Force
             Registrar-Cedo "Atalho removido: $atalho"
+        }
+        # Restos "Consertar Impressora.exe.velho" que as versões antigas deixavam ao se atualizar
+        $pastasVelho = $lugares + @((Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('MyDocuments'),
+            (Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ConsertarImpressora'))
+        foreach ($pasta in $pastasVelho) {
+            if (-not $pasta) { continue }
+            $velho = Join-Path $pasta 'Consertar Impressora.exe.velho'
+            if (Test-Path -LiteralPath $velho) { Remove-Item -LiteralPath $velho -Force -ErrorAction SilentlyContinue }
         }
         if (Test-Path -LiteralPath $pastaAntiga) { Remove-Item -LiteralPath $pastaAntiga -Recurse -Force -ErrorAction SilentlyContinue }
     } catch { }
