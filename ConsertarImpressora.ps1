@@ -1,12 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.14.0'
+$script:Versao = '2.14.1'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
     'Corrigido: em alguns computadores, a impressão saía com símbolos estranhos e a folha quase em branco.'
-    'Se isso já aconteceu aí, clique em "Não está imprimindo", e o programa arruma a conexão sozinho.'
+    'Se o Windows não aceitar a troca de conexão, a impressora continua instalada, como estava antes.'
 )
 
 # ============================================================
@@ -667,9 +667,20 @@ function Trocar-IP($p, $ip) {
         if (-not (Porta-Aberta $ip 631)) { Registrar """$($p.Name)"": a conexão IPP não respondeu no IP $ip; nada foi trocado."; return $false }
         $nome = $p.Name
         $eraPadrao = [bool](Get-Cim $nome).Default
+        $driverAntes = $p.DriverName
+        $portaAntes = $p.PortName
         Remove-Printer -Name $nome
-        Add-Printer -Name $nome -IppURL "http://$($ip):631/ipp/print"
-        Esperar-Impressora $nome 25 | Out-Null
+        $errosIpp = @()
+        Add-Printer -Name $nome -IppURL "http://$($ip):631/ipp/print" -ErrorVariable +errosIpp
+        if (-not (Esperar-Impressora $nome 25)) {
+            # O Windows não aceitou a conexão IPP: devolve a impressora como estava, para ela não sumir
+            Anotar-Falha "troca para a conexão IPP de ""$nome""" $errosIpp
+            Add-Printer -Name $nome -DriverName $driverAntes -PortName $portaAntes
+            Esperar-Impressora $nome 10 | Out-Null
+            if ($eraPadrao) { Definir-Padrao $nome | Out-Null }
+            Registrar """$nome"" foi recolocada como estava (driver $driverAntes, porta $portaAntes)."
+            return $false
+        }
         if ($eraPadrao) { Definir-Padrao $nome | Out-Null }
     } else {
         $nomePorta = "IP_$ip"
@@ -1013,7 +1024,7 @@ function Consertar-Inteligente([switch]$Completo) {
                 $p = Get-Printer -Name $p.Name
             } elseif ($corrigiu -eq $false) {
                 Aviso 'A conexão desta impressora pode fazer a impressão sair com símbolos estranhos.'
-                [void]$pendencias.Add("Se a impressão da $($p.Name) sair com símbolos estranhos, remova a impressora em ""Mais opções"" e instale de novo em ""Instalar impressora"".")
+                [void]$pendencias.Add("Se a impressão da $($p.Name) sair com símbolos estranhos, instale o driver do fabricante (para Epson, no site epson.com.br). Depois, remova a impressora em ""Mais opções"" e instale de novo em ""Instalar impressora"".")
             }
         }
 
