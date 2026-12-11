@@ -1,6 +1,6 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.11.0'
+$script:Versao = '2.11.1'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
@@ -8,6 +8,7 @@ $script:Novidades = @(
     'Conecta o Wi-Fi da impressora também em computadores que usam cabo de rede.'
     'Se o computador nunca entrou no Wi-Fi da impressora, pede a senha uma vez só.'
     'O vigia reconecta o Wi-Fi sozinho se ele cair.'
+    'Conexão ao Wi-Fi mais insistente, inclusive no Windows 11 com a Localização desligada.'
 )
 
 # ============================================================
@@ -695,6 +696,11 @@ function Placas-WiFi {
 
 function Nome-WiFi-Atual {
     foreach ($l in @(netsh.exe wlan show interfaces)) { if ($l -match '^\s*SSID\s*:\s*(.+?)\s*$') { return $Matches[1] } }
+    # Windows 11 com a Localização desligada esconde o nome: usa o nome da conexão de rede
+    foreach ($pl in @(Placas-WiFi | Where-Object { "$($_.Status)" -eq 'Up' })) {
+        $perfil = Get-NetConnectionProfile -InterfaceIndex $pl.ifIndex -ErrorAction Ignore | Select-Object -First 1
+        if ($perfil -and $perfil.Name) { return $perfil.Name }
+    }
     return $null
 }
 
@@ -709,7 +715,9 @@ function Redes-Salvas {
 }
 
 function Redes-Visiveis {
-    @(foreach ($l in @(netsh.exe wlan show networks)) { if ($l -match '^SSID \d+\s*:\s*(.+?)\s*$') { $Matches[1] } })
+    $saida = @(netsh.exe wlan show networks mode=bssid)
+    $script:WiFiSemLocalizacao = [bool](($saida -join ' ') -match '(?i)location|localiza')
+    @(foreach ($l in $saida) { if ($l -match '^SSID \d+\s*:\s*(.+?)\s*$') { $Matches[1] } } | Select-Object -Unique)
 }
 
 # Guarda a rede em que a impressora está funcionando
@@ -791,9 +799,9 @@ function Esperar-WiFi-Na-Rede($ips) {
 }
 # Logo depois de ligar o Wi-Fi, a lista de redes demora um pouco para aparecer
 function Esperar-Redes-Visiveis {
-    foreach ($x in 1..10) {
+    foreach ($x in 1..15) {
         $v = @(Redes-Visiveis)
-        if ($v.Count -gt 0) { return $v }
+        if ($v.Count -gt 0 -or $script:WiFiSemLocalizacao) { return $v }
         foreach ($y in 1..10) { Start-Sleep -Milliseconds 100; Respirar }
     }
     return @()
@@ -911,9 +919,12 @@ function Garantir-WiFi($achados) {
 
     $salvas = @(Redes-Salvas)
     $visiveis = @(Esperar-Redes-Visiveis)
+    Registrar ("Wi-Fi: rede da impressora = {0}; salvas = {1}; ao alcance = {2}{3}" -f $(if ($alvo) { $alvo } else { '(ainda não sei)' }),
+        ($salvas -join ', '), ($visiveis -join ', '), $(if ($script:WiFiSemLocalizacao) { ' (Windows bloqueando a lista: Localização desligada)' } else { '' }))
     $candidatas = @()
     if ($alvo) {
         if ($salvas -contains $alvo) { $candidatas += $alvo }
+        elseif ($visiveis.Count -eq 0) { $candidatas += @($salvas | Where-Object { $_ -ne $atual }) }
     } else {
         # Rede da impressora ainda desconhecida: experimenta as redes salvas no computador
         if ($visiveis.Count -gt 0) { $candidatas += @($salvas | Where-Object { $visiveis -contains $_ -and $_ -ne $atual }) }
@@ -935,6 +946,19 @@ function Garantir-WiFi($achados) {
 
     # Nenhuma rede salva serviu: pede a senha uma vez (é a única coisa que o programa não tem como saber)
     $paraEscolher = @($visiveis | Where-Object { $_ -ne $atual })
+    if ($script:Form -and $paraEscolher.Count -eq 0) {
+        # O Windows não mostrou as redes (Localização desligada ou Wi-Fi ainda procurando)
+        if ($script:WiFiSemLocalizacao) {
+            Aviso 'O Windows só mostra as redes Wi-Fi quando a "Localização" está ligada.'
+            if (Perguntar ("O Windows está escondendo a lista de redes Wi-Fi porque a ""Localização"" está desligada.`n`n" +
+                    "Deseja abrir a configuração para ligá-la? Depois, clique de novo em ""Não está imprimindo"".")) {
+                Start-Process 'ms-settings:privacy-location'
+            }
+        }
+        $digitado = $alvo
+        if (-not $digitado) { $digitado = "$(Pedir-Texto 'Digite o nome da rede Wi-Fi em que a impressora está (como aparece no celular):')".Trim() }
+        if ($digitado) { $paraEscolher = @($digitado); $alvo = $digitado }
+    }
     if ($alvo -and $paraEscolher -contains $alvo) { $paraEscolher = @($alvo) + @($paraEscolher | Where-Object { $_ -ne $alvo }) }
     if ($script:Form -and $paraEscolher.Count -gt 0) {
         $rede = $null
@@ -2610,6 +2634,12 @@ function Gerar-Diagnostico {
     $wifi = 'desligado'; if ($r.WifiLigado) { $wifi = "ligado ($($r.NomeWifi))" }
     $l.Add("Rede: cabo = $cabo; Wi-Fi = $wifi")
     $l.Add("Endereços do computador: $((Meus-IPs) -join ', ')")
+    $alvoWifi = '(ainda não sei)'; if (Test-Path $ArqRede) { $alvoWifi = (Get-Content $ArqRede -Raw -Encoding UTF8).Trim() }
+    $l.Add("Wi-Fi da impressora: $alvoWifi")
+    $l.Add("Placas de Wi-Fi: $((@(Placas-WiFi) | ForEach-Object { "$($_.Name) [$($_.Status)]" }) -join '; ')")
+    $l.Add("Redes salvas: $((@(Redes-Salvas)) -join ', ')")
+    $vis = @(Redes-Visiveis)
+    $l.Add("Redes ao alcance: $($vis -join ', ')$(if ($script:WiFiSemLocalizacao) { ' (Windows bloqueando: Localização desligada)' })")
     $padrao = (Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1).Name
     $l.Add("Impressora padrão: $padrao")
     $l.Add('')
