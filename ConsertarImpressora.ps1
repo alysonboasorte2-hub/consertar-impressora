@@ -1,12 +1,11 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.7.2'
+$script:Versao = '2.8.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Ajustes de segurança para os antivírus não confundirem o programa com vírus.'
-    'Apaga os arquivos "Consertar Impressora.exe.velho" que as versões antigas deixavam.'
+    'Nova opção em "Mais opções": renomear uma impressora.'
     'Na primeira vez, procura sozinho em qual Wi-Fi a impressora está e conecta o computador nele.'
 )
 
@@ -292,9 +291,9 @@ function Avisar($msg) {
     if ($script:Form) { [void][System.Windows.Forms.MessageBox]::Show($script:Form, $msg, 'Consertar Impressora', 'OK', 'Information') }
 }
 
-function Pedir-Texto($msg) {
+function Pedir-Texto($msg, $padrao = '') {
     if (-not $script:Form) { return '' }
-    return [Microsoft.VisualBasic.Interaction]::InputBox($msg, 'Consertar Impressora', '')
+    return [Microsoft.VisualBasic.Interaction]::InputBox($msg, 'Consertar Impressora', $padrao)
 }
 
 # Altura que um texto ocupa numa largura (quebrando linhas), para nada ficar cortado
@@ -2454,6 +2453,43 @@ function Guia-IP-Fixo {
 # ============================================================
 #   REMOVER IMPRESSORA
 # ============================================================
+# Troca o nome com que a impressora aparece no computador (por exemplo, "Impressora da recepção")
+function Renomear-Impressora {
+    $p = Escolher-Impressora 'Qual impressora você deseja renomear?'
+    if (-not $p) { return }
+    $antigo = $p.Name
+    $novo = "$(Pedir-Texto "Digite o novo nome para ""$antigo"":`n`n(por exemplo, Impressora da recepção)" $antigo)".Trim()
+    if (-not $novo -or $novo -eq $antigo) { return }
+    if ($novo -match '[\\,!]') { Avisar 'O nome não pode ter barra invertida (\), vírgula ou ponto de exclamação. Tente outro nome.'; return }
+    if ($novo.Length -gt 200) { Avisar 'Esse nome está muito comprido. Use um nome mais curto.'; return }
+    if ((Get-Printer -Name $novo -ErrorAction SilentlyContinue) -and $novo -ne $antigo) {
+        Avisar "Já existe uma impressora chamada ""$novo"". Escolha outro nome."; return
+    }
+
+    Titulo "Renomeando ""$antigo"""
+    $ok = Em-Segundo-Plano {
+        param($antigo, $novo)
+        Rename-Printer -Name $antigo -NewName $novo -ErrorAction SilentlyContinue
+        [bool](Get-Printer -Name $novo -ErrorAction SilentlyContinue)
+    } @($antigo, $novo)
+    if (-not [bool]($ok | Select-Object -Last 1)) {
+        Erro "Não foi possível renomear ""$antigo""."
+        Avisar "Não consegui renomear ""$antigo"". Se ela estiver imprimindo, espere terminar e tente de novo."
+        return
+    }
+
+    # As anotações do programa passam a usar o nome novo
+    if ((Test-Path $ArqPrincipal) -and (Get-Content $ArqPrincipal -Raw).Trim() -eq $antigo) { Set-Content -Path $ArqPrincipal -Value $novo }
+    if (Test-Path $ArqEnderecos) {
+        $linhas = @(Get-Content $ArqEnderecos -Encoding UTF8 | Where-Object { $_ } | ForEach-Object {
+            $partes = $_ -split "`t"
+            if ($partes[0] -eq $antigo) { $partes[0] = $novo; $partes -join "`t" } else { $_ }
+        })
+        Set-Content -Path $ArqEnderecos -Value $linhas -Encoding UTF8
+    }
+    Ok """$antigo"" agora se chama ""$novo""."
+}
+
 function Remover-Impressora {
     $lista = Get-Impressoras
     if ($lista.Count -eq 0) { Avisar 'Não há nenhuma impressora instalada para remover.'; return }
@@ -2764,10 +2800,13 @@ function Escolher-Grande($titulo, $subtitulo, $opcoes, $Desenho = $null, $TextoE
     $fluxo = New-Object System.Windows.Forms.FlowLayoutPanel
     $fluxo.Location = New-Object System.Drawing.Point(24, $y)
     $altBloco = 80; $largBloco = 520; $linhas = $opcoes.Count
-    if ($opcoes.Count -gt 6) { $altBloco = 76; $largBloco = 300; $linhas = [Math]::Ceiling($opcoes.Count / 2) }
+    $colunas = 1
+    if ($opcoes.Count -gt 12) { $colunas = 3 }          # muitas opções: três colunas, para caber em telas baixas
+    elseif ($opcoes.Count -gt 6) { $colunas = 2 }
+    if ($colunas -gt 1) { $altBloco = 76; $largBloco = 300; $linhas = [Math]::Ceiling($opcoes.Count / $colunas) }
     elseif ($opcoes.Count -gt 5) { $altBloco = 66 }
     $passo = $altBloco + 12
-    $largFluxo = 536; if ($largBloco -eq 300) { $largFluxo = 2 * (300 + 12) }
+    $largFluxo = 536; if ($colunas -gt 1) { $largFluxo = $colunas * (300 + 12) }
     $fluxo.Size = New-Object System.Drawing.Size($largFluxo, ($linhas * $passo))
     $fluxo.FlowDirection = 'LeftToRight'
     $fluxo.WrapContents = $true
@@ -2891,6 +2930,7 @@ function Mais-Opcoes {
         @{ T = 'Correções permanentes';           S = 'Ajusta o Windows para não derrubar a impressora.';   C = $script:Cor.Rosa;    I = '🛠'; V = 'correcoes' },
         @{ T = 'Abrir configurações da impressora'; S = 'A janela completa da própria impressora.';         C = $script:Cor.Cinza;   I = '⚙'; V = 'config' },
         @{ T = 'Procurar atualização do programa'; S = "Você está com a versão $($script:Versao)."; C = $script:Cor.Ceu; I = '⬇'; V = 'atualizar' },
+        @{ T = 'Renomear uma impressora';         S = 'Troca o nome com que ela aparece no computador.';   C = $script:Cor.Pessego; I = '✏'; V = 'renomear' },
         @{ T = 'Remover uma impressora';          S = 'Remove do computador uma impressora que você não usa mais.'; C = $script:Cor.Rosa; I = '🗑'; V = 'remover' }
     ) -TextoExtra 'Desinstalar o programa' -ValorExtra 'desinstalar'
     switch ($op) {
@@ -2899,6 +2939,7 @@ function Mais-Opcoes {
         'vigia'     { Alternar-Vigia }
         'drivers'   { Atualizar-Drivers }
         'correcoes' { Correcoes-Permanentes }
+        'renomear'  { Renomear-Impressora }
         'remover'   { Remover-Impressora }
         'desinstalar' {
             if (Desinstalar-Programa) {
