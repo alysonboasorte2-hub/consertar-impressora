@@ -1,15 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.11.2'
+$script:Versao = '2.13.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Conecta o Wi-Fi da impressora também em computadores que usam cabo de rede.'
-    'Se o computador nunca entrou no Wi-Fi da impressora, pede a senha uma vez só.'
-    'O vigia reconecta o Wi-Fi sozinho se ele cair.'
-    'Conexão ao Wi-Fi mais insistente, inclusive no Windows 11 com a Localização desligada.'
-    'Corrige o erro que impedia o programa de abrir na versão 2.11.1.'
+    'Antes de consertar, o programa lembra de conectar o computador ao Wi-Fi da impressora.'
+    'Se uma versão nova não conseguir abrir, o programa volta sozinho para a última versão que funcionava.'
 )
 
 # ============================================================
@@ -105,6 +102,69 @@ function Iniciar-Programa([string]$argumentos = '') {
     }
 }
 
+# ============================================================
+#   VOLTA SOZINHO PARA A ÚLTIMA VERSÃO ESTÁVEL
+#   Se uma versão nova não conseguir abrir, na próxima tentativa
+#   o programa volta para a última versão que funcionou.
+# ============================================================
+$ArqEstavel    = Join-Path $PastaConfig 'ConsertarImpressora.estavel.ps1'   # cópia da última versão que abriu bem
+$ArqTentativa  = Join-Path $PastaConfig 'abrindo.txt'                      # versão que está tentando abrir
+$ArqDefeito    = Join-Path $PastaConfig 'versao-com-defeito.txt'           # versão que não abriu (não é baixada de novo)
+$ArqVoltou     = Join-Path $PastaConfig 'voltou-para-estavel.txt'
+$script:Iniciou = $false
+
+# Chamado quando o programa terminou de abrir: esta versão passa a ser a estável
+function Marcar-Estavel {
+    if ($script:Iniciou) { return }
+    $script:Iniciou = $true
+    Remove-Item -LiteralPath $ArqTentativa -Force -ErrorAction SilentlyContinue
+    try {
+        if ((Versao-De-Arquivo $ArqEstavel) -lt [version]$script:Versao -and (Test-Path -LiteralPath $script:Caminho)) {
+            Copy-Item -LiteralPath $script:Caminho -Destination $ArqEstavel -Force
+        }
+    } catch { }
+}
+
+function Conferir-Abertura {
+    if ($Desinstalar) { return }
+    $estavel = Versao-De-Arquivo $ArqEstavel
+    $minha = [version]$script:Versao
+    if ($estavel -ge $minha) { return }                    # esta versão já abriu bem antes
+    $defeito = $null
+    if (Test-Path $ArqDefeito) { $defeito = "$(Get-Content $ArqDefeito -Raw)".Trim() }
+    # A tentativa anterior desta mesma versão começou há mais de 1 minuto e não terminou de abrir: deu erro
+    $falhou = $false
+    if (Test-Path $ArqTentativa) {
+        $partes = "$(Get-Content $ArqTentativa -Raw)".Trim() -split "`t"
+        if ($partes[0] -eq $script:Versao -and $partes.Count -ge 2) {
+            try { $falhou = ((Get-Date) - [datetime]::FromBinary([long]$partes[1])).TotalSeconds -gt 60 } catch { }
+        }
+    }
+    if ($falhou -and $estavel -gt [version]'0.0.0' -and $defeito -ne $script:Versao) {
+        try {
+            Registrar-Cedo "A versão $($script:Versao) não conseguiu abrir. Voltando para a versão estável $estavel."
+            Set-Content -Path $ArqDefeito -Value $script:Versao
+            Set-Content -Path $ArqVoltou -Value "$($script:Versao)`t$estavel"
+            Copy-Item -LiteralPath $ArqEstavel -Destination $ArqInstalado -Force
+            Remove-Item -LiteralPath $ArqTentativa -Force -ErrorAction SilentlyContinue
+            $argumentos = ''
+            if ($Vigiar) { $argumentos = '-Vigiar' } elseif ($Auto) { $argumentos = '-Auto' }
+            Iniciar-Programa $argumentos
+            exit
+        } catch { }
+    }
+    Set-Content -Path $ArqTentativa -Value "$($script:Versao)`t$((Get-Date).ToBinary())"
+}
+Conferir-Abertura
+
+# Mensagem de que o programa voltou para a versão anterior (mostrada uma vez)
+function Aviso-Voltou {
+    if (-not (Test-Path $ArqVoltou)) { return $null }
+    $partes = "$(Get-Content $ArqVoltou -Raw)".Trim() -split "`t"
+    Remove-Item -LiteralPath $ArqVoltou -Force -ErrorAction SilentlyContinue
+    return "A versão $($partes[0]) apresentou um problema ao abrir. Voltei sozinho para a versão $($partes[1]), que funciona bem."
+}
+
 # Processos do próprio programa (pelo .exe ou pelo PowerShell das versões antigas)
 function Processos-Do-Programa {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='Consertar Impressora.exe'" |
@@ -197,6 +257,7 @@ function Procurar-Atualizacao {
         $minha = [version]$script:Versao
         if ($instalada -lt $minha) { $instalada = $minha }
         if ($remota -le $instalada) { return $null }
+        if ((Test-Path $ArqDefeito) -and "$(Get-Content $ArqDefeito -Raw)".Trim() -eq "$remota") { return $null }   # essa não abriu: espera a próxima
 
         $dados = $web.DownloadData("$script:EnderecoAtualizacao/ConsertarImpressora.ps1$quebra")
         $assinatura = [Convert]::FromBase64String(($web.DownloadString("$script:EnderecoAtualizacao/ConsertarImpressora.ps1.sig$quebra")).Trim())
@@ -689,8 +750,7 @@ function Procurar-Rede {
 
 # ============================================================
 #   WI-FI DO COMPUTADOR
-#   O programa aprende em qual Wi-Fi a impressora funciona e, no conserto,
-#   conecta o computador a ele sozinho (só em redes já salvas no Windows).
+#   O programa só confere e informa o Wi-Fi; quem conecta é a pessoa.
 # ============================================================
 $ArqRede = Join-Path $PastaConfig 'rede-wifi.txt'
 
@@ -735,37 +795,7 @@ function Lembrar-Rede {
     if ($antes -ne $nome) { Set-Content -Path $ArqRede -Value $nome -Encoding UTF8; Registrar "Rede Wi-Fi da impressora: $nome" }
 }
 
-# Liga o Wi-Fi quando ele está desligado no botão do Windows
-function Ligar-Radio-WiFi {
-    try {
-        if (-not (Preparar-WinRT)) { return }
-        $null = [Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]
-        $null = [Windows.Devices.Radios.RadioAccessStatus,Windows.System.Devices,ContentType=WindowsRuntime]
-        $null = Esperar-WinRT ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus]) 10
-        $radios = Esperar-WinRT ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]) 10
-        foreach ($r in @($radios)) {
-            if ("$($r.Kind)" -eq 'WiFi' -and "$($r.State)" -ne 'On') {
-                $null = Esperar-WinRT ($r.SetStateAsync([Windows.Devices.Radios.RadioState]::On)) ([Windows.Devices.Radios.RadioAccessStatus]) 10
-                Info 'O Wi-Fi do computador estava desligado. Liguei.'
-                foreach ($x in 1..30) { Start-Sleep -Milliseconds 100; Respirar }
-            }
-        }
-    } catch { }
-}
 
-function Conectar-WiFi($nome) {
-    netsh.exe wlan connect "name=$nome" | Out-Null
-    $limite = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $limite) {
-        if ((Nome-WiFi-Atual) -eq $nome) {
-            # espera o roteador entregar o endereço
-            foreach ($x in 1..40) { Start-Sleep -Milliseconds 100; Respirar }
-            return $true
-        }
-        foreach ($x in 1..5) { Start-Sleep -Milliseconds 100; Respirar }
-    }
-    return $false
-}
 
 function Alguma-Responde($ips) {
     foreach ($ip in $ips) { if (Responde $ip) { return $true } }
@@ -795,211 +825,9 @@ function WiFi-Na-Rede-Da-Impressora($ips) {
     }
     return $false
 }
-# Depois de conectar, o roteador leva alguns segundos para entregar o endereço
-function Esperar-WiFi-Na-Rede($ips) {
-    foreach ($x in 1..12) {
-        if (WiFi-Na-Rede-Da-Impressora $ips) { return $true }
-        foreach ($y in 1..10) { Start-Sleep -Milliseconds 100; Respirar }
-    }
-    return $false
-}
-# Logo depois de ligar o Wi-Fi, a lista de redes demora um pouco para aparecer
-function Esperar-Redes-Visiveis {
-    foreach ($x in 1..15) {
-        $v = @(Redes-Visiveis)
-        if ($v.Count -gt 0 -or $script:WiFiSemLocalizacao) { return $v }
-        foreach ($y in 1..10) { Start-Sleep -Milliseconds 100; Respirar }
-    }
-    return @()
-}
 
-# Janelinha para digitar a senha do Wi-Fi (com os pontinhos e a opção de mostrar)
-function Pedir-Senha($rede) {
-    if (-not $script:Form) { return $null }
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = 'Consertar Impressora'
-    $f.ClientSize = New-Object System.Drawing.Size(440, 210)
-    $f.StartPosition = 'CenterParent'
-    $f.FormBorderStyle = 'FixedDialog'
-    $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.BackColor = $script:Cor.Fundo
-    $f.Font = Fonte $script:Tam.Corpo
-    $f.Icon = $script:Form.Icon
-    $titulo = "Qual é a senha do Wi-Fi ""$rede""?"
-    $l = Novo-Rotulo $titulo 20 16 $script:Tam.Secao -Negrito
-    $l.AutoSize = $false; $l.Size = New-Object System.Drawing.Size(400, (Altura-Texto $titulo $l.Font 400))
-    $f.Controls.Add($l)
-    $sub = Novo-Rotulo 'Ela é pedida só uma vez; depois o computador conecta sozinho.' 21 ($l.Bottom + 4) $script:Tam.Detalhe -cor $script:Cor.Suave
-    $f.Controls.Add($sub)
-    $caixa = New-Object System.Windows.Forms.TextBox
-    $caixa.Location = New-Object System.Drawing.Point(22, ($sub.Bottom + 12)); $caixa.Width = 396
-    $caixa.Font = Fonte $script:Tam.Bloco
-    $caixa.UseSystemPasswordChar = $true
-    $f.Controls.Add($caixa)
-    $mostrar = New-Object System.Windows.Forms.CheckBox
-    $mostrar.Text = 'Mostrar a senha'; $mostrar.AutoSize = $true
-    $mostrar.Location = New-Object System.Drawing.Point(22, ($caixa.Bottom + 8))
-    $mostrar.Tag = $caixa
-    $mostrar.add_CheckedChanged({ $this.Tag.UseSystemPasswordChar = -not $this.Checked })
-    $f.Controls.Add($mostrar)
-    $ok = New-Object System.Windows.Forms.Button
-    $ok.Text = 'Conectar'; $ok.DialogResult = 'OK'
-    $ok.Size = New-Object System.Drawing.Size(120, 38); $ok.Location = New-Object System.Drawing.Point(298, ($mostrar.Bottom + 12))
-    $ok.FlatStyle = 'Flat'; $ok.FlatAppearance.BorderSize = 0
-    $ok.BackColor = $script:Cor.Menta; $ok.ForeColor = $script:Cor.Texto
-    $ok.Font = Fonte $script:Tam.Corpo -Negrito
-    $f.Controls.Add($ok)
-    $nao = New-Object System.Windows.Forms.Button
-    $nao.Text = 'Agora não'; $nao.DialogResult = 'Cancel'
-    $nao.Size = New-Object System.Drawing.Size(120, 38); $nao.Location = New-Object System.Drawing.Point(170, $ok.Top)
-    $nao.FlatStyle = 'Flat'; $nao.FlatAppearance.BorderSize = 0
-    $nao.BackColor = $script:Cor.Cinza; $nao.ForeColor = $script:Cor.Texto
-    $f.Controls.Add($nao)
-    $f.AcceptButton = $ok; $f.CancelButton = $nao
-    $f.ClientSize = New-Object System.Drawing.Size(440, ($ok.Bottom + 16))
-    $f.add_Shown({ $this.ActiveControl = $null; foreach ($c in $this.Controls) { if ($c -is [System.Windows.Forms.TextBox]) { $c.Focus() | Out-Null } } })
-    $r = $f.ShowDialog($script:Form)
-    $senha = $caixa.Text
-    $f.Dispose()
-    if ($r -ne 'OK' -or -not $senha) { return $null }
-    return $senha
-}
 
-# Salva a rede no Windows (como se a pessoa tivesse digitado a senha no ícone do Wi-Fi) e conecta
-function Salvar-E-Conectar-WiFi($rede, $senha) {
-    $arq = Join-Path $env:TEMP ("wifi-" + [guid]::NewGuid().ToString('N') + '.xml')
-    $nomeXml = [System.Security.SecurityElement]::Escape($rede)
-    $senhaXml = [System.Security.SecurityElement]::Escape($senha)
-    foreach ($tipo in @('WPA2PSK', 'WPA3SAE')) {
-        $xml = '<?xml version="1.0"?><WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">' +
-            "<name>$nomeXml</name><SSIDConfig><SSID><name>$nomeXml</name></SSID></SSIDConfig>" +
-            '<connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption>' +
-            "<authentication>$tipo</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>" +
-            "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>$senhaXml</keyMaterial></sharedKey>" +
-            '</security></MSM></WLANProfile>'
-        try {
-            [IO.File]::WriteAllText($arq, $xml, (New-Object System.Text.UTF8Encoding($false)))
-            netsh.exe wlan add profile "filename=$arq" | Out-Null
-        } finally { Remove-Item -LiteralPath $arq -Force -ErrorAction SilentlyContinue }   # a senha não fica guardada em arquivo
-        if (Conectar-WiFi $rede) { return $true }
-    }
-    netsh.exe wlan delete profile "name=$rede" | Out-Null      # senha errada: não deixa a rede salva com ela
-    return $false
-}
 
-# Chamado no "Não está imprimindo": deixa o computador no Wi-Fi da impressora,
-# mesmo quando ele também usa cabo de rede
-function Garantir-WiFi($achados) {
-    $impressoras = @(Get-Impressoras)
-    $ips = @($impressoras | ForEach-Object { IP-Da-Impressora $_ } | Where-Object { $_ })
-    $deRede = $ips.Count -gt 0 -or [bool]($impressoras | Where-Object { $_.PortName -like 'WSD*' })
-    if (-not $deRede) { return }                           # só impressoras de cabo USB
-    $placas = Placas-WiFi
-    if ($placas.Count -eq 0) { return }                    # computador sem Wi-Fi: nada a fazer aqui
-
-    $alvo = $null
-    if (Test-Path $ArqRede) { $alvo = (Get-Content $ArqRede -Raw -Encoding UTF8).Trim() }
-    $atual = Nome-WiFi-Atual
-    if ($atual) {
-        if ($alvo -and $atual -eq $alvo) { return }                                   # já está na rede certa
-        if ($ips.Count -gt 0 -and (WiFi-Na-Rede-Da-Impressora $ips)) { Lembrar-Rede; return }
-        if (-not $alvo -and $ips.Count -eq 0) { return }   # sem como conferir a rede: não troca às cegas
-    }
-
-    Info 'Conferindo o Wi-Fi do computador...'
-    foreach ($pl in $placas) {
-        if ("$($pl.Status)" -eq 'Disabled' -or "$($pl.AdminStatus)" -eq 'Down') {
-            Enable-NetAdapter -Name $pl.Name -Confirm:$false -ErrorAction SilentlyContinue
-            Info 'A placa de Wi-Fi estava desativada. Ativei.'
-            foreach ($x in 1..40) { Start-Sleep -Milliseconds 100; Respirar }
-        }
-    }
-    Ligar-Radio-WiFi
-    $atual = Nome-WiFi-Atual
-    if ($atual -and (($alvo -and $atual -eq $alvo) -or (-not $alvo -and $ips.Count -gt 0 -and (Esperar-WiFi-Na-Rede $ips)))) {
-        Ok "Computador conectado ao Wi-Fi ""$atual""."
-        [void]$achados.Add("O Wi-Fi do computador estava desligado. Liguei e ele conectou à rede ""$atual"".")
-        Lembrar-Rede
-        return
-    }
-
-    $salvas = @(Redes-Salvas)
-    $visiveis = @(Esperar-Redes-Visiveis)
-    Registrar ("Wi-Fi: rede da impressora = {0}; salvas = {1}; ao alcance = {2}{3}" -f $(if ($alvo) { $alvo } else { '(ainda não sei)' }),
-        ($salvas -join ', '), ($visiveis -join ', '), $(if ($script:WiFiSemLocalizacao) { ' (Windows bloqueando a lista: Localização desligada)' } else { '' }))
-    $candidatas = @()
-    if ($alvo) {
-        if ($salvas -contains $alvo) { $candidatas += $alvo }
-        elseif ($visiveis.Count -eq 0) { $candidatas += @($salvas | Where-Object { $_ -ne $atual }) }
-    } else {
-        # Rede da impressora ainda desconhecida: experimenta as redes salvas no computador
-        if ($visiveis.Count -gt 0) { $candidatas += @($salvas | Where-Object { $visiveis -contains $_ -and $_ -ne $atual }) }
-        else { $candidatas += @($salvas | Where-Object { $_ -ne $atual }) }
-    }
-    $candidatas = @($candidatas | Select-Object -Unique)
-
-    foreach ($rede in $candidatas) {
-        if ($alvo) { Info "Conectando o computador ao Wi-Fi ""$rede""..." }
-        else { Info "Procurando a impressora no Wi-Fi ""$rede""..." }
-        if ((Conectar-WiFi $rede) -and ($alvo -or (Esperar-WiFi-Na-Rede $ips))) {
-            Ok "Computador conectado ao Wi-Fi ""$rede""."
-            if ($atual) { [void]$achados.Add("O computador estava no Wi-Fi ""$atual"", diferente do da impressora. Conectei à rede ""$rede"".") }
-            else { [void]$achados.Add("O Wi-Fi do computador não estava conectado. Conectei à rede ""$rede"", a mesma da impressora.") }
-            Lembrar-Rede
-            return
-        }
-    }
-
-    # Nenhuma rede salva serviu: pede a senha uma vez (é a única coisa que o programa não tem como saber)
-    $paraEscolher = @($visiveis | Where-Object { $_ -ne $atual })
-    if ($script:Form -and $paraEscolher.Count -eq 0) {
-        # O Windows não mostrou as redes (Localização desligada ou Wi-Fi ainda procurando)
-        if ($script:WiFiSemLocalizacao) {
-            Aviso 'O Windows só mostra as redes Wi-Fi quando a "Localização" está ligada.'
-            if (Perguntar ("O Windows está escondendo a lista de redes Wi-Fi porque a ""Localização"" está desligada.`n`n" +
-                    "Deseja abrir a configuração para ligá-la? Depois, clique de novo em ""Não está imprimindo"".")) {
-                Start-Process 'ms-settings:privacy-location'
-            }
-        }
-        $digitado = $alvo
-        if (-not $digitado) { $digitado = "$(Pedir-Texto 'Digite o nome da rede Wi-Fi em que a impressora está (como aparece no celular):')".Trim() }
-        if ($digitado) { $paraEscolher = @($digitado); $alvo = $digitado }
-    }
-    if ($alvo -and $paraEscolher -contains $alvo) { $paraEscolher = @($alvo) + @($paraEscolher | Where-Object { $_ -ne $alvo }) }
-    if ($script:Form -and $paraEscolher.Count -gt 0) {
-        $rede = $null
-        if ($alvo -and $paraEscolher -contains $alvo) { $rede = $alvo }
-        else {
-            $i = Escolher 'Em qual rede Wi-Fi a impressora está conectada?' $paraEscolher 'Escolher' 'Agora não'
-            if ($i -ge 0) { $rede = $paraEscolher[$i] }
-        }
-        if ($rede) {
-            $senha = Pedir-Senha $rede
-            if ($senha) {
-                Info "Conectando o computador ao Wi-Fi ""$rede""..."
-                if (Salvar-E-Conectar-WiFi $rede $senha) {
-                    if ($alvo -or (Esperar-WiFi-Na-Rede $ips)) {
-                        Ok "Computador conectado ao Wi-Fi ""$rede""."
-                        [void]$achados.Add("Conectei o computador ao Wi-Fi ""$rede"", a mesma rede da impressora. Daqui em diante, ele conecta sozinho.")
-                        Lembrar-Rede
-                        return
-                    }
-                    Aviso "O computador conectou ao Wi-Fi ""$rede"", mas a impressora não está nessa rede."
-                } else {
-                    Aviso "Não consegui conectar ao Wi-Fi ""$rede"". Confira a senha e tente de novo."
-                }
-            }
-        }
-    } elseif ($alvo) {
-        Aviso "A rede Wi-Fi da impressora (""$alvo"") não está ao alcance deste computador."
-    }
-
-    # Não resolveu: devolve o computador à rede em que estava
-    if ($atual -and (Nome-WiFi-Atual) -ne $atual) {
-        Info "Voltando o computador ao Wi-Fi ""$atual""..."
-        Conectar-WiFi $atual | Out-Null
-    }
-}
 
 # ============================================================
 #   CONSERTO INTELIGENTE
@@ -1097,8 +925,6 @@ function Consertar-Inteligente([switch]$Completo) {
     Titulo 'Procurando o problema...'
     Registrar '--- Conserto iniciado ---'
 
-    # 1) O computador está no Wi-Fi da impressora? Se não estiver, conecta sozinho
-    Garantir-WiFi $achados
     $script:DicaRede = $null
     $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
     if (-not $temRede) {
@@ -2145,23 +1971,9 @@ function Alternar-Vigia {
     } else { Erro 'Não consegui ligar o vigia.' }
 }
 
-# Vigia: Wi-Fi do computador desconectado? Reconecta à rede da impressora (no máximo a cada 10 minutos)
-function Vigia-WiFi {
-    if (-not (Test-Path $ArqRede)) { return }
-    if ($script:UltimoWiFi -and ((Get-Date) - $script:UltimoWiFi).TotalMinutes -lt 10) { return }
-    $alvo = (Get-Content $ArqRede -Raw -Encoding UTF8).Trim()
-    if (-not $alvo -or @(Placas-WiFi).Count -eq 0) { return }
-    if (Nome-WiFi-Atual) { return }
-    $script:UltimoWiFi = Get-Date
-    if (@(Redes-Salvas) -notcontains $alvo) { return }
-    if (@(Redes-Visiveis) -notcontains $alvo) { return }
-    if (Conectar-WiFi $alvo) { return "O Wi-Fi do computador tinha desconectado. Conectei de novo à rede ""$alvo"", a da impressora." }
-}
 
 function Checar-Vigia {
     $eventos = @()
-    $wifi = Vigia-WiFi
-    if ($wifi) { $eventos += $wifi }
     if ((Get-Service Spooler).Status -ne 'Running') {
         Start-Service Spooler
         Start-Sleep -Seconds 3
@@ -2244,7 +2056,7 @@ function Iniciar-Vigia {
     $espera = 0; if ($Reiniciando) { $espera = 20000 }
     $peguei = $false
     try { $peguei = $script:Trava.WaitOne($espera) } catch [System.Threading.AbandonedMutexException] { $peguei = $true }
-    if (-not $peguei) { exit }
+    if (-not $peguei) { Remove-Item -LiteralPath $ArqTentativa -Force -ErrorAction SilentlyContinue; exit }   # já tem um vigia: não é erro
 
     $script:Sumidas = @{}
     $script:Avisadas = @{}
@@ -2253,6 +2065,7 @@ function Iniciar-Vigia {
 
     $script:Icone = New-Object System.Windows.Forms.NotifyIcon
     $script:Icone.Icon = Icone-Do-Visual 16
+    Marcar-Estavel
     Aplicar-Icones-Do-Sistema
     $script:Icone.Text = 'Vigia da impressora'
     $script:Icone.Visible = $true
@@ -2260,6 +2073,8 @@ function Iniciar-Vigia {
         $script:Icone.ShowBalloonTip(10000, "Atualizado para a versão $($script:Versao)",
             (($script:Novidades | ForEach-Object { "• $_" }) -join "`n"),
             [System.Windows.Forms.ToolTipIcon]::Info)
+    } elseif (Test-Path $ArqVoltou) {
+        $script:Icone.ShowBalloonTip(10000, 'Consertar Impressora', (Aviso-Voltou), [System.Windows.Forms.ToolTipIcon]::Info)
     } elseif ($Boasvindas) {
         $script:Icone.ShowBalloonTip(8000, 'Estou aqui!',
             "Continuo cuidando da impressora ao lado do relógio.`nClique duas vezes no ícone para abrir.",
@@ -3216,6 +3031,13 @@ function Executar($acao) {
 
 # Conserto com resposta simples no final
 function Consertar-Amigavel {
+    # Antes de tudo: o computador precisa estar no Wi-Fi em que a impressora foi configurada
+    $atual = Nome-WiFi-Atual
+    $agora = 'No momento, este computador não está conectado a nenhuma rede Wi-Fi.'
+    if ($atual) { $agora = "No momento, este computador está conectado ao Wi-Fi ""$atual""." }
+    Avisar ("Para continuar, este computador precisa estar conectado à mesma rede Wi-Fi em que a impressora foi configurada.`n`n" +
+        "$agora`n`n" +
+        "Se for preciso, conecte-o pelo ícone do Wi-Fi, ao lado do relógio (vale também para computadores que usam cabo de rede). Depois, clique em OK.")
     $r = Consertar-Inteligente
     $achados = @($r.Achados); $pendencias = @($r.Pendencias)
 
@@ -3735,6 +3557,7 @@ function Abrir-Janela {
     $criado = $false
     $script:TravaJanela = New-Object System.Threading.Mutex($true, 'Global\ConsertarImpressoraJanela', [ref]$criado)
     if (-not $criado) {
+        Remove-Item -LiteralPath $ArqTentativa -Force -ErrorAction SilentlyContinue   # já está aberto: não é erro
         [void][System.Windows.Forms.MessageBox]::Show('O Consertar Impressora já está aberto.', 'Consertar Impressora')
         exit
     }
@@ -3779,7 +3602,10 @@ function Abrir-Janela {
     $script:RelogioVersao.Start()
 
     $f.add_Shown({
+        Marcar-Estavel
         Escrever 'Olá! Escolha acima o que você precisa.' $script:Cor.Texto
+        $voltou = Aviso-Voltou
+        if ($voltou) { Aviso $voltou }
         Atualizar-Painel
         if (-not (Test-Path (Join-Path $PastaConfig 'configurado.txt'))) { Executar { Primeiro-Uso } }
         else { Mostrar-Novidades }
@@ -3807,5 +3633,5 @@ function Abrir-Janela {
 # ============================================================
 if ($Desinstalar) { [System.Windows.Forms.Application]::EnableVisualStyles(); Desinstalar-Programa | Out-Null; exit }
 if ($Vigiar) { Iniciar-Vigia }
-if ($Auto) { Consertar; exit }
+if ($Auto) { Consertar; Marcar-Estavel; exit }
 Abrir-Janela
