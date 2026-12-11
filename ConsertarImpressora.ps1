@@ -1,6 +1,6 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.9.0'
+$script:Versao = '2.9.1'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
@@ -3261,17 +3261,16 @@ function Montar-Janela {
         $topo.Controls.Add($linha)
     }
 
-    # Botão para escolher o visual (fofo ou profissional)
-    $botaoVisual = New-Object System.Windows.Forms.Button
-    $botaoVisual.Text = '🎨  Visual'
-    if (Visual-Profissional) { $botaoVisual.Text = 'Visual' }
-    $botaoVisual.Font = Fonte $script:Tam.Detalhe -Negrito
-    $botaoVisual.Size = New-Object System.Drawing.Size(130, 34)
-    $botaoVisual.Location = New-Object System.Drawing.Point(788, 16)
-    $botaoVisual.FlatStyle = 'Flat'; $botaoVisual.FlatAppearance.BorderSize = 1
-    $botaoVisual.FlatAppearance.BorderColor = $script:Cor.Cinza
-    $botaoVisual.BackColor = $script:Cor.Branco; $botaoVisual.ForeColor = $script:Cor.Texto
+    # Botão para escolher o visual (fofo ou profissional): desenhado à mão, arredondado e nítido
+    $botaoVisual = New-Object System.Windows.Forms.PictureBox
+    $botaoVisual.Size = New-Object System.Drawing.Size(132, 38)
+    $botaoVisual.Location = New-Object System.Drawing.Point(786, 14)
+    $botaoVisual.BackColor = [System.Drawing.Color]::Transparent
     $botaoVisual.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $botaoVisual.Tag = $false
+    $botaoVisual.add_Paint({ param($s, $ev) Desenhar-Botao-Visual $ev.Graphics $s.Width $s.Height ([bool]$s.Tag) })
+    $botaoVisual.add_MouseEnter({ $this.Tag = $true; $this.Invalidate() })
+    $botaoVisual.add_MouseLeave({ $this.Tag = $false; $this.Invalidate() })
     $botaoVisual.add_Click({ Escolher-Visual })
     $script:Dicas.SetToolTip($botaoVisual, 'Escolher entre o visual fofo e o profissional')
     $topo.Controls.Add($botaoVisual)
@@ -3357,6 +3356,43 @@ function Montar-Janela {
     $script:Log.ForeColor = $script:Cor.Texto
     $moldura.Controls.Add($script:Log)
 
+}
+
+# Botão "Visual": cápsula arredondada com uma paletinha de três cores
+function Desenhar-Botao-Visual($g, $w, $h, $emCima) {
+    $g.SmoothingMode = 'AntiAlias'
+    $g.TextRenderingHint = 'ClearTypeGridFit'
+    if (Visual-Profissional) {
+        $fundo = $script:Cor.Branco; $borda = Cor 200 208 218; $texto = $script:Cor.Texto
+        $pontos = @((Cor 24 90 170), (Cor 96 108 122), (Cor 22 128 72))
+        if ($emCima) { $fundo = Cor 236 242 250; $borda = $script:Cor.Destaque }
+    } else {
+        $fundo = $script:Cor.Branco; $borda = Cor 232 190 214; $texto = $script:Cor.Roxo
+        $pontos = @((Cor 240 150 190), (Cor 176 150 230), (Cor 120 205 170))
+        if ($emCima) { $fundo = Cor 255 240 247; $borda = Cor 214 150 190 }
+    }
+    $r = $h - 4
+    $caminho = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $caminho.AddArc(1, 1, $r, $r, 90, 180)
+    $caminho.AddArc(($w - $r - 2), 1, $r, $r, 270, 180)
+    $caminho.CloseFigure()
+    $pincel = New-Object System.Drawing.SolidBrush($fundo)
+    $caneta = New-Object System.Drawing.Pen($borda, 1.5)
+    $g.FillPath($pincel, $caminho)
+    $g.DrawPath($caneta, $caminho)
+    # paletinha: três bolinhas
+    $cx = 24; $cy = [int]($h / 2)
+    $pos = @(@(-6, -3), @(0, 4), @(6, -3))
+    for ($n = 0; $n -lt 3; $n++) {
+        $b = New-Object System.Drawing.SolidBrush($pontos[$n])
+        $g.FillEllipse($b, ($cx + $pos[$n][0] - 4), ($cy + $pos[$n][1] - 4), 8, 8)
+        $b.Dispose()
+    }
+    $fonte = Fonte $script:Tam.Corpo -Negrito
+    $area = New-Object System.Drawing.Rectangle(40, 0, ($w - 50), $h)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, 'Visual  ▾', $fonte, $area, $texto,
+        ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::NoPadding))
+    $fonte.Dispose(); $pincel.Dispose(); $caneta.Dispose(); $caminho.Dispose()
 }
 
 # Marca sóbria para o visual profissional: quadrado azul com uma impressora branca
