@@ -1,12 +1,13 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.7.1'
+$script:Versao = '2.7.2'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
     'Ajustes de segurança para os antivírus não confundirem o programa com vírus.'
     'Apaga os arquivos "Consertar Impressora.exe.velho" que as versões antigas deixavam.'
+    'Na primeira vez, procura sozinho em qual Wi-Fi a impressora está e conecta o computador nele.'
 )
 
 # ============================================================
@@ -714,7 +715,9 @@ function Garantir-WiFi($achados) {
     $alvo = $null
     if (Test-Path $ArqRede) { $alvo = (Get-Content $ArqRede -Raw -Encoding UTF8).Trim() }
     $atual = Nome-WiFi-Atual
-    if ($atual -and (-not $alvo -or $atual -eq $alvo)) { return }   # já está na rede certa: o problema é outro
+    if ($atual -and $alvo -and $atual -eq $alvo) { return }          # já está na rede certa: o problema é outro
+    # Rede da impressora ainda desconhecida e sem como conferir se ela responde: não troca de rede às cegas
+    if ($atual -and -not $alvo -and $ips.Count -eq 0) { return }
 
     Info 'Conferindo o Wi-Fi do computador...'
     foreach ($pl in $placas) {
@@ -737,14 +740,18 @@ function Garantir-WiFi($achados) {
     $visiveis = @(Redes-Visiveis)
     $candidatas = @()
     if ($alvo -and $salvas -contains $alvo) { $candidatas += $alvo }
-    if (-not $atual -and -not $alvo) { $candidatas += @($salvas | Where-Object { $visiveis -contains $_ }) }
+    # Primeira vez (rede da impressora desconhecida): experimenta as redes salvas no computador que estão
+    # ao alcance, até achar aquela em que a impressora responde
+    if (-not $alvo) { $candidatas += @($salvas | Where-Object { $visiveis -contains $_ -and $_ -ne $atual }) }
     $candidatas = @($candidatas | Select-Object -Unique)
     if ($candidatas.Count -eq 0) {
         if ($alvo) { Aviso "A rede Wi-Fi da impressora (""$alvo"") não está salva neste computador." }
+        else { Aviso 'Não achei outra rede Wi-Fi salva neste computador para procurar a impressora.' }
         return
     }
     foreach ($rede in $candidatas) {
-        Info "Conectando o computador ao Wi-Fi ""$rede""..."
+        if ($alvo) { Info "Conectando o computador ao Wi-Fi ""$rede""..." }
+        else { Info "Procurando a impressora no Wi-Fi ""$rede""..." }
         if (Conectar-WiFi $rede) {
             if ($ips.Count -eq 0 -or (Alguma-Responde $ips)) {
                 Ok "Computador conectado ao Wi-Fi ""$rede""."
