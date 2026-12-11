@@ -1,12 +1,11 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.14.1'
+$script:Versao = '2.15.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Corrigido: em alguns computadores, a impressão saía com símbolos estranhos e a folha quase em branco.'
-    'Se o Windows não aceitar a troca de conexão, a impressora continua instalada, como estava antes.'
+    'O botão "Instalar impressora" agora abre a tela de impressoras do próprio Windows, que é mais simples.'
 )
 
 # ============================================================
@@ -1175,7 +1174,7 @@ function Ligar-Por-IP {
     Titulo 'Ligar impressora Wi-Fi pelo endereço IP'
     Info 'A conexão direta pelo IP evita que a impressora desapareça da rede.'
     Info 'Para encontrar o IP, procure "Rede" ou "Wi-Fi" no painel da impressora'
-    Info 'e imprima o relatório de rede, ou use "Instalar impressora", que mostra o IP.'
+    Info 'e imprima o relatório de rede.'
 
     $p = Escolher-Impressora 'Qual impressora você quer ligar pelo IP?'
     if (-not $p) { return }
@@ -1510,6 +1509,31 @@ function Sem-Driver($achada) {
         $termo = "driver $($achada.Nome) windows"
         if ("$($achada.Nome)" -match '(?i)epson') { $termo += ' site:epson.com.br' }
         Start-Process ('https://www.google.com/search?q=' + [uri]::EscapeDataString($termo))
+    }
+}
+
+# Botão "Instalar impressora": abre a tela de impressoras do Windows e acompanha
+function Instalar-Pela-Tela-Windows {
+    Titulo 'Instalar impressora pela tela do Windows'
+    $antes = @(Get-Printer -ErrorAction Ignore | ForEach-Object { $_.Name })
+    Start-Process 'ms-settings:printers'
+    Info 'Abri a tela de impressoras do Windows.'
+    Info '1. Clique em "Adicionar dispositivo" (ou "Adicionar uma impressora ou scanner").'
+    Info '2. Quando a impressora aparecer, clique em "Adicionar dispositivo" ao lado dela.'
+    Info '3. Aguarde o Windows terminar.'
+    Info 'Pode usar a tela do Windows normalmente. Quando a impressora aparecer, eu aviso aqui.'
+    $nova = Esperar-Nova-Impressora $antes 300
+    if (-not $nova) { Info 'Nenhuma impressora nova apareceu nos últimos cinco minutos. Se precisar, clique novamente em "Instalar impressora".'; return }
+    $nome = $nova.Name
+    Ok """$nome"" foi instalada."
+    Registrar """$nome"" foi instalada pela tela do Windows (driver: $($nova.DriverName))."
+    if (Perguntar """$nome"" foi instalada.`n`nDeseja que ela seja a sua impressora principal?") {
+        Set-Content -Path $ArqPrincipal -Value $nome
+        if (Definir-Padrao $nome) { Ok """$nome"" agora é a impressora padrão." }
+    }
+    if (Perguntar 'Deseja imprimir uma página de teste?') {
+        Invoke-CimMethod -InputObject (Get-Cim $nome) -MethodName PrintTestPage | Out-Null
+        Ok 'Página de teste enviada.'
     }
 }
 
@@ -3490,7 +3514,7 @@ function Montar-Janela {
     [void](Novo-Bloco $script:Blocos 'Falhas ou listras' 'Teste e limpeza da cabeça de impressão.' $script:Cor.Lavanda '✨' { Manutencao } 294 84 $clique)
     [void](Novo-Bloco $script:Blocos 'Qualidade' 'Rápida, normal ou caprichada.' $script:Cor.Pessego '🎨' { Qualidade } 294 84 $clique)
     [void](Novo-Bloco $script:Blocos 'Página de teste' 'Para ver se está tudo bem.' $script:Cor.Amarelo '📄' { Pagina-Teste-Amigavel } 294 84 $clique)
-    [void](Novo-Bloco $script:Blocos 'Instalar impressora' 'Eu encontro e instalo sozinho.' $script:Cor.Ceu '➕' { Procurar-Instalar } 294 84 $clique)
+    [void](Novo-Bloco $script:Blocos 'Instalar impressora' 'Abre a tela de impressoras do Windows.' $script:Cor.Ceu '➕' { Instalar-Pela-Tela-Windows } 294 84 $clique)
     [void](Novo-Bloco $script:Blocos 'Mais opções' 'Principal, vigia, drivers e outros ajustes.' $script:Cor.Cinza '⚙' { Mais-Opcoes } 600 64 $clique)
 
     # --- Minhas impressoras ---
