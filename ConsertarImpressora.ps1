@@ -1,11 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.15.0'
+$script:Versao = '2.16.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Os botões "Instalar impressora" e "Remover uma impressora" agora abrem a tela de impressoras do próprio Windows, que é mais simples.'
+    'Depois de enviar a página de teste, o programa confere se a folha realmente saiu do computador e avisa quando ela ficar parada.'
+    'Quando a conexão pelo endereço da impressora falha, o programa tenta também o driver do fabricante, se ele estiver instalado.'
 )
 
 # ============================================================
@@ -672,8 +673,24 @@ function Trocar-IP($p, $ip) {
         $errosIpp = @()
         Add-Printer -Name $nome -IppURL "http://$($ip):631/ipp/print" -ErrorVariable +errosIpp
         if (-not (Esperar-Impressora $nome 25)) {
-            # O Windows não aceitou a conexão IPP: devolve a impressora como estava, para ela não sumir
             Anotar-Falha "troca para a conexão IPP de ""$nome""" $errosIpp
+            # Tenta a conexão direta com o driver do fabricante, se ele já estiver instalado
+            $drvFab = Driver-Do-Fabricante $nome $ip
+            if ($drvFab -and (Porta-Aberta $ip 9100)) {
+                Info "Tentando a conexão direta com o driver ""$drvFab""..."
+                $nomePorta = "IP_$ip"
+                if (-not (Get-PrinterPort -Name $nomePorta -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $nomePorta -PrinterHostAddress $ip }
+                Desligar-SNMP $nomePorta | Out-Null
+                Add-Printer -Name $nome -DriverName $drvFab -PortName $nomePorta
+                if (Esperar-Impressora $nome 15) {
+                    if ($eraPadrao) { Definir-Padrao $nome | Out-Null }
+                    Registrar """$nome"" passou para o driver do fabricante ($drvFab) no IP $ip."
+                    Lembrar-MAC $nome $ip
+                    return $true
+                }
+                Anotar-Falha "conexão direta de ""$nome"" com o driver do fabricante"
+            }
+            # Nada funcionou: devolve a impressora como estava, para ela não sumir
             Add-Printer -Name $nome -DriverName $driverAntes -PortName $portaAntes
             Esperar-Impressora $nome 10 | Out-Null
             if ($eraPadrao) { Definir-Padrao $nome | Out-Null }
@@ -694,6 +711,20 @@ function Trocar-IP($p, $ip) {
         return $true
     }
     return $false
+}
+
+# Driver do fabricante já instalado no Windows para o modelo desta impressora (nunca o genérico IPP/Mopria)
+function Driver-Do-Fabricante($nome, $ip) {
+    $codigo = $null
+    $texto = "$nome"
+    if ($ip -and $texto -notmatch '\d{3,5}') {
+        if ($null -eq $script:Modelos) { $script:Modelos = @{} }
+        $texto += " $(Modelo-Cache $ip)"
+    }
+    if ($texto -match '\b([A-Za-z]{1,4}-?\d{3,5}[A-Za-z]?)\b') { $codigo = $Matches[1] }
+    if (-not $codigo) { return $null }
+    return (Get-PrinterDriver -ErrorAction Ignore | ForEach-Object { $_.Name } |
+        Where-Object { $_ -match "(?i)\b$([regex]::Escape($codigo))\b" -and $_ -notmatch '(?i)\bIPP\b|Mopria|Class Driver' } | Select-Object -First 1)
 }
 
 # Corrige a impressora que ficou com o driver universal na conexão direta (porta 9100).
@@ -1057,10 +1088,18 @@ function Consertar-Inteligente([switch]$Completo) {
             $novo = $null
             if (-not $Auto -and $temRede) { Info 'Procurando a impressora na rede...'; $novo = Reencontrar $p }
             if ($novo) {
-                if ((Perguntar "Encontrei ""$($p.Name)"" no endereço $novo.`n`nDeseja trocar para a conexão direta pelo endereço, que é mais estável?") -and (Trocar-IP $p $novo)) {
-                    Ok "Agora ela está ligada pelo endereço $novo."
-                    [void]$achados.Add("$($p.Name) estava em um modo de conexão instável (WSD) e passou para a conexão direta.")
-                    $precisaReiniciar = $true
+                if (Perguntar "Encontrei ""$($p.Name)"" no endereço $novo.`n`nDeseja trocar para a conexão direta pelo endereço, que é mais estável?") {
+                    if (Trocar-IP $p $novo) {
+                        Ok "Agora ela está ligada pelo endereço $novo."
+                        [void]$achados.Add("$($p.Name) estava em um modo de conexão instável (WSD) e passou para a conexão direta.")
+                        $precisaReiniciar = $true
+                        $p = Get-Printer -Name $p.Name
+                    } else {
+                        Aviso 'O Windows não aceitou a conexão direta com o driver atual.'
+                        $site = 'no site do fabricante'
+                        if ("$($p.Name) $($p.DriverName)" -match '(?i)epson') { $site = 'no site epson.com.br (procure o modelo e baixe o "Pacote de Drivers e Utilitários")' }
+                        [void]$pendencias.Add("$($p.Name) está com o driver genérico do Windows, que costuma travar. Instale o driver do fabricante $site, escolha a conexão Wi-Fi e depois clique novamente em ""Não está imprimindo"".")
+                    }
                 }
             } elseif (-not $Auto -and (Esta-Desconectada $p)) {
                 Erro 'Não encontrei a impressora na rede.'
@@ -1080,6 +1119,9 @@ function Consertar-Inteligente([switch]$Completo) {
             if ((Documentos-Travados $p.Name).Count -gt 0) { $precisaReiniciar = $true }
             Ok 'Fila destravada.'
             [void]$achados.Add("$($p.Name) tinha $($travados.Count) documento(s) travado(s) na fila, que foram removidos. Envie a impressão novamente.")
+            if ($p.PortName -like 'WSD*' -and (Driver-Pede-IPP $p)) {
+                [void]$pendencias.Add("Se a $($p.Name) continuar sem imprimir, instale o driver do fabricante (para Epson, no site epson.com.br) e escolha a conexão Wi-Fi. O driver genérico do Windows que ela usa agora costuma travar.")
+            }
         }
     }
 
@@ -1141,6 +1183,49 @@ function Consertar-Inteligente([switch]$Completo) {
 # Usado pelo modo automático e pelo "Conserto completo" do ícone
 function Consertar { Consertar-Inteligente -Completo | Out-Null }
 
+# Envia a página de teste e confere se a folha realmente saiu do computador.
+# "Enviada" só quer dizer que o Windows aceitou; se ela fica parada na fila, a impressora não está recebendo.
+function Enviar-Teste($nome) {
+    $antes = @(Get-PrintJob -PrinterName $nome -ErrorAction Ignore | ForEach-Object { $_.Id })
+    $r = Invoke-CimMethod -InputObject (Get-Cim $nome) -MethodName PrintTestPage
+    if ($r.ReturnValue -ne 0) { Erro 'Não foi possível enviar a página de teste. Clique primeiro em "Não está imprimindo".'; return $false }
+    Info 'Página de teste enviada. Conferindo se ela saiu do computador (até um minuto)...'
+    $limite = (Get-Date).AddSeconds(60)
+    $novos = @()
+    while ((Get-Date) -lt $limite) {
+        $novos = @(Get-PrintJob -PrinterName $nome -ErrorAction Ignore | Where-Object { $antes -notcontains $_.Id })
+        if ($novos.Count -eq 0) { break }
+        foreach ($x in 1..10) { Start-Sleep -Milliseconds 100; Respirar }
+    }
+    if ($novos.Count -eq 0) {
+        Ok "A página de teste saiu do computador e foi para ""$nome""."
+        return $true
+    }
+    Erro "A página de teste ficou parada no computador ($(Status-Simples $novos[0].JobStatus)): ""$nome"" não está recebendo."
+    Registrar "Situação de ""$nome"": driver $((Get-Printer -Name $nome).DriverName), porta $((Get-Printer -Name $nome).PortName)."
+    Explicar-Folha-Parada (Get-Printer -Name $nome)
+    return $false
+}
+
+# Passos simples para quando a folha não sai do computador
+function Explicar-Folha-Parada($p) {
+    $msg = "A página de teste ficou parada no computador. Isso quer dizer que a impressora não está recebendo o que o computador envia.`n`n"
+    $msg += "1. Veja se a impressora está ligada, com papel e com a luz do Wi-Fi acesa.`n"
+    if ("$($p.Name) $($p.DriverName)" -match '(?i)epson') {
+        $msg += "2. Coloque papel e segure o botão de rede (Wi-Fi) da impressora por 7 segundos. Vai sair uma folha com o nome do Wi-Fi e o endereço (IP) dela. Se nem essa folha sair, o problema está na própria impressora.`n"
+    } else {
+        $msg += "2. Imprima pela própria impressora a folha de configuração da rede (veja no manual). Ela mostra o nome do Wi-Fi e o endereço (IP) dela.`n"
+    }
+    $msg += "3. Confira se o computador está nesse mesmo Wi-Fi.`n"
+    if ($p.PortName -like 'WSD*' -or (Driver-Pede-IPP $p)) {
+        $site = 'site do fabricante'
+        if ("$($p.Name) $($p.DriverName)" -match '(?i)epson') { $site = 'site epson.com.br (procure o modelo e baixe o "Pacote de Drivers e Utilitários")' }
+        $msg += "4. Esta impressora está instalada com o driver genérico do Windows, que costuma travar. Instale o driver do fabricante pelo $site e escolha a conexão Wi-Fi.`n"
+    }
+    $msg += "`nDepois, clique novamente em ""Não está imprimindo""."
+    Avisar $msg
+}
+
 # ============================================================
 #   PÁGINA DE TESTE
 # ============================================================
@@ -1148,12 +1233,9 @@ function Pagina-Teste {
     Titulo 'Página de teste'
     $p = Escolher-Impressora 'Em qual impressora imprimir a página de teste?'
     if (-not $p) { return }
-    $r = Invoke-CimMethod -InputObject (Get-Cim $p.Name) -MethodName PrintTestPage
-    if ($r.ReturnValue -eq 0) {
-        Ok "Página de teste enviada para ""$($p.Name)""."
-        Avisar "A página de teste foi enviada.`n`nSe ela for impressa, está tudo certo.`nSe não for impressa em até um minuto, clique em ""Não está imprimindo""."
+    if (Enviar-Teste $p.Name) {
+        Avisar "A página de teste saiu do computador e foi para a impressora.`n`nSe ela for impressa, está tudo certo.`nSe não sair papel, veja se a impressora está com papel, tinta e sem luz piscando."
     }
-    else { Erro 'Não foi possível enviar a página de teste. Clique primeiro em "Não está imprimindo".' }
 }
 
 # ============================================================
@@ -1501,8 +1583,7 @@ function Sem-Driver($achada) {
             if (Definir-Padrao $nome) { Ok """$nome"" agora é a impressora padrão." }
         }
         if ($nome -and (Perguntar 'Deseja imprimir uma página de teste?')) {
-            Invoke-CimMethod -InputObject (Get-Cim $nome) -MethodName PrintTestPage | Out-Null
-            Ok 'Página de teste enviada.'
+            Enviar-Teste $nome | Out-Null
         }
     }
     elseif ($i -eq 1) {
@@ -1532,8 +1613,7 @@ function Instalar-Pela-Tela-Windows {
         if (Definir-Padrao $nome) { Ok """$nome"" agora é a impressora padrão." }
     }
     if (Perguntar 'Deseja imprimir uma página de teste?') {
-        Invoke-CimMethod -InputObject (Get-Cim $nome) -MethodName PrintTestPage | Out-Null
-        Ok 'Página de teste enviada.'
+        Enviar-Teste $nome | Out-Null
     }
 }
 
@@ -1605,8 +1685,7 @@ function Procurar-Instalar {
         if (Definir-Padrao $instalada) { Ok """$instalada"" agora é a impressora padrão." }
     }
     if (Perguntar 'Deseja imprimir uma página de teste?') {
-        Invoke-CimMethod -InputObject (Get-Cim $instalada) -MethodName PrintTestPage | Out-Null
-        Ok 'Página de teste enviada.'
+        Enviar-Teste $instalada | Out-Null
     }
 }
 
@@ -3173,12 +3252,11 @@ function Consertar-Amigavel {
         Avisar $texto
         return
     }
-    $texto += 'Pronto! A impressora está funcionando.'
+    $texto += 'Não encontrei mais nenhum problema no computador.'
     if (Perguntar ($texto + "`n`nDeseja imprimir uma página de teste para conferir?")) {
         $alvo = Get-CimInstance Win32_Printer | Where-Object { $_.Default -and $_.Name -notmatch $script:FiltroVirtual } | Select-Object -First 1
         if (-not $alvo) { $alvo = Get-Cim (Get-Impressoras)[0].Name }
-        Invoke-CimMethod -InputObject $alvo -MethodName PrintTestPage | Out-Null
-        Ok "Página de teste enviada para ""$($alvo.Name)""."
+        Enviar-Teste $alvo.Name | Out-Null
     }
 }
 
