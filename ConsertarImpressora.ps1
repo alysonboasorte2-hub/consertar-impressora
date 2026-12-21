@@ -1,12 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.16.0'
+$script:Versao = '2.17.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'Depois de enviar a página de teste, o programa confere se a folha realmente saiu do computador e avisa quando ela ficar parada.'
-    'Quando a conexão pelo endereço da impressora falha, o programa tenta também o driver do fabricante, se ele estiver instalado.'
+    'O programa agora abre pelo PowerShell do Windows de forma comum, sem nada escondido.'
+    'O vigia só liga se você aceitar. Ele continua funcionando igual e pode ser desligado em Mais opções.'
 )
 
 # ============================================================
@@ -26,7 +26,7 @@ if (-not $ehAdmin) {
     if ($Boasvindas) { $argsExtra += ' -Boasvindas' }
     if ($Reiniciando) { $argsExtra += ' -Reiniciando' }
     if ($Desinstalar) { $argsExtra += ' -Desinstalar' }
-    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"$argsExtra"
+    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy RemoteSigned -File `"$PSCommandPath`"$argsExtra"
     exit
 }
 
@@ -89,16 +89,23 @@ function Copiar-Para-Config {
     if (Test-Path $ico) { Copy-Item -Path $ico -Destination $PastaConfig -Force }
 }
 
+# Cópia do "Consertar Impressora.exe" que o vigia usa para iniciar com o Windows.
+# Ela só é criada quando a pessoa liga o vigia.
 $script:ExePrograma = Join-Path $PastaConfig 'Consertar Impressora.exe'
+# O .exe que abriu o programa agora (ele avisa pela variável CONSERTAR_IMPRESSORA_EXE)
+$script:ExeQueAbriu = $env:CONSERTAR_IMPRESSORA_EXE
 function Registrar-Cedo($t) { Add-Content -Path (Join-Path $PastaConfig 'historico.txt') -Value ('{0:dd/MM/yyyy HH:mm}  {1}' -f (Get-Date), $t) }
 
-# Abre o programa (janela, vigia...) pelo "Consertar Impressora.exe", que aparece com nome e ícone próprios
+# Abre o programa de novo (janela, vigia...) pelo "Consertar Impressora.exe" ou, sem ele, pelo PowerShell
 function Iniciar-Programa([string]$argumentos = '') {
-    if (Test-Path -LiteralPath $script:ExePrograma) {
-        if ($argumentos.Trim()) { Start-Process -FilePath $script:ExePrograma -ArgumentList $argumentos.Trim() }
-        else { Start-Process -FilePath $script:ExePrograma }
+    $exe = $null
+    if (Test-Path -LiteralPath $script:ExePrograma) { $exe = $script:ExePrograma }
+    elseif ($script:ExeQueAbriu -and (Test-Path -LiteralPath $script:ExeQueAbriu)) { $exe = $script:ExeQueAbriu }
+    if ($exe) {
+        if ($argumentos.Trim()) { Start-Process -FilePath $exe -ArgumentList $argumentos.Trim() }
+        else { Start-Process -FilePath $exe }
     } else {
-        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$ArqInstalado`" $argumentos"
+        Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy RemoteSigned -File `"$ArqInstalado`" $argumentos"
     }
 }
 
@@ -200,21 +207,8 @@ function Remover-Atalhos-Antigos {
 
 if (-not $Auto) { Remover-Atalhos-Antigos }
 
-function Rodando-No-PowerShell { return ((Get-Process -Id $PID).ProcessName -eq 'powershell') }
-
-# Se abriu pelo PowerShell (jeito antigo) e o "Consertar Impressora.exe" já existe, passa a vez para ele,
-# para aparecer com nome e ícone próprios. O .exe avisa com -PeloPowerShell quando ele mesmo precisou usar o
-# PowerShell (plano B); nesse caso fica aqui mesmo, senão um ficaria chamando o outro sem parar.
-if ($PeloPowerShell) { Registrar-Cedo 'Aberto pelo PowerShell (plano B do .exe)' }
-elseif ((Rodando-No-PowerShell) -and (Test-Path -LiteralPath $script:ExePrograma) -and -not $Auto) {
-    $argsExe = ''
-    if ($Vigiar) { $argsExe = '-Vigiar' }
-    if ($Boasvindas) { $argsExe += ' -Boasvindas' }
-    if ($Reiniciando) { $argsExe += ' -Reiniciando' }
-    if ($Desinstalar) { $argsExe += ' -Desinstalar' }
-    Iniciar-Programa $argsExe
-    exit
-}
+# O programa roda no PowerShell do Windows, aberto pelo "Consertar Impressora.exe" (que passa -PeloPowerShell).
+# Versões antigas rodavam o PowerShell escondido dentro do .exe; isso não é mais feito.
 
 # Se já existe uma versão mais nova instalada (baixada pela atualização), passa a vez para ela
 if ($script:Caminho -ne $ArqInstalado -and (Versao-De-Arquivo $ArqInstalado) -gt [version]$script:Versao) {
@@ -2090,18 +2084,39 @@ function Vigia-Ligado { Test-Path -LiteralPath (Join-Path $env:SystemRoot "Syste
 
 $ArqVigiaDesligado = Join-Path $PastaConfig 'vigia-desligado-pela-pessoa.txt'
 
-# Faz o programa iniciar sozinho com o Windows (perto do relógio)
+# Guarda uma cópia do "Consertar Impressora.exe" na pasta do programa, para o vigia iniciar com o Windows.
+# Só é chamada quando a pessoa liga o vigia (ou quando ele já estava ligado).
+function Instalar-Exe {
+    $origem = $script:ExeQueAbriu
+    if ($origem -and (Test-Path -LiteralPath $origem) -and
+        [IO.Path]::GetFullPath($origem) -ne [IO.Path]::GetFullPath($script:ExePrograma)) {
+        try {
+            $vOrigem = [Reflection.AssemblyName]::GetAssemblyName($origem).Version
+            $vCopia = [version]'0.0'
+            if (Test-Path -LiteralPath $script:ExePrograma) { $vCopia = [Reflection.AssemblyName]::GetAssemblyName($script:ExePrograma).Version }
+            if ($vOrigem -gt $vCopia) { Copy-Item -LiteralPath $origem -Destination $script:ExePrograma -Force }
+        } catch { }
+    }
+    return (Test-Path -LiteralPath $script:ExePrograma)
+}
+
+$DescricaoTarefa = 'Vigia do Consertar Impressora: mostra um ícone perto do relógio e confere as impressoras a cada dois minutos. ' +
+    'Foi ligado pela pessoa no programa. Para desligar: abra o Consertar Impressora > Mais opções > Desligar o vigia.'
+
+# Faz o vigia iniciar com o Windows (perto do relógio). Só é chamada com o "Sim" da pessoa.
 function Registrar-Inicio {
-    $destino = $ArqInstalado
     Copiar-Para-Config
+    if (-not (Instalar-Exe)) {
+        Registrar 'Não foi possível ligar o vigia: abra o programa pelo "Consertar Impressora.exe".'
+        return $false
+    }
     $usuario = "$env:USERDOMAIN\$env:USERNAME"
-    if (Test-Path -LiteralPath $script:ExePrograma) { $acao = New-ScheduledTaskAction -Execute $script:ExePrograma -Argument '-Vigiar' }
-    else { $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$destino`" -Vigiar" }
+    $acao = New-ScheduledTaskAction -Execute $script:ExePrograma -Argument '-Vigiar'
     $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $usuario
     $gatilho.Delay = 'PT15S'
     $quem = New-ScheduledTaskPrincipal -UserId $usuario -LogonType Interactive -RunLevel Highest
     $config = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-    Register-ScheduledTask -TaskName $NomeTarefa -Action $acao -Trigger $gatilho -Principal $quem -Settings $config -Force | Out-Null
+    Register-ScheduledTask -TaskName $NomeTarefa -Description $DescricaoTarefa -Action $acao -Trigger $gatilho -Principal $quem -Settings $config -Force | Out-Null
     if (Vigia-Ligado) { Registrar 'Início automático com o Windows ligado'; return $true }
     return $false
 }
@@ -2110,11 +2125,12 @@ function Parar-Vigia {
     Processos-Do-Programa | Where-Object { $_.CommandLine -like '*-Vigiar*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
 
-# Quem instalou uma versão antiga tem o início com o Windows apontando para o PowerShell: passa para o .exe
+# Vigia que já estava ligado por uma versão antiga: a tarefa passa a usar o .exe e a ter uma descrição clara
 function Corrigir-Inicio {
-    if (-not (Vigia-Ligado) -or -not (Test-Path -LiteralPath $script:ExePrograma)) { return }
+    if (-not (Vigia-Ligado)) { return }
     $tarefa = Join-Path $env:SystemRoot "System32\Tasks\$NomeTarefa"
-    if ((Get-Content -LiteralPath $tarefa -Raw) -notmatch 'Consertar Impressora\.exe') { Registrar-Inicio | Out-Null }
+    $xml = Get-Content -LiteralPath $tarefa -Raw
+    if ($xml -notmatch 'Consertar Impressora\.exe' -or $xml -notmatch '<Description>') { Registrar-Inicio | Out-Null }
 }
 
 function Alternar-Vigia {
@@ -2333,14 +2349,6 @@ function Iniciar-Vigia {
         $nova = Procurar-Atualizacao
         if (-not $nova -and (Versao-De-Arquivo $ArqInstalado) -gt [version]$script:Versao) { $nova = Versao-De-Arquivo $ArqInstalado }
         if ($nova) { Reiniciar-Vigia-Atualizado $nova }
-        elseif (-not $PeloPowerShell -and (Rodando-No-PowerShell) -and (Test-Path -LiteralPath $script:ExePrograma)) {
-            Registrar 'VIGIA: passando a rodar pelo Consertar Impressora.exe'
-            $script:Relogio.Stop(); $script:RelogioAtualizacao.Stop()
-            $script:Icone.Visible = $false; $script:Icone.Dispose()
-            try { $script:Trava.ReleaseMutex() } catch { }
-            Iniciar-Programa '-Vigiar -Reiniciando'
-            [System.Windows.Forms.Application]::Exit()
-        }
     })
     $script:RelogioAtualizacao.Start()
 
@@ -2495,16 +2503,11 @@ function Icone-Do-Visual($tamanho = 32) {
     return Icone-Fofo
 }
 
-# Nome e ícone na lista de aplicativos do Windows e nos avisos perto do relógio, conforme o visual
+# Ícone na lista de aplicativos do Windows, conforme o visual
 function Aplicar-Icones-Do-Sistema {
     $icone = Join-Path $PastaConfig 'icone.ico'
     $exibir = "$($script:ExePrograma),0"
     if ((Visual-Profissional) -and (Test-Path $ArqIconePro)) { $icone = $ArqIconePro; $exibir = $ArqIconePro }
-    try {
-        $chaveId = 'HKCU:\Software\Classes\AppUserModelId\ConsertarImpressora'
-        if (-not (Test-Path $chaveId)) { New-Item -Path $chaveId -Force | Out-Null }
-        if (Test-Path $icone) { Set-ItemProperty -Path $chaveId -Name 'IconUri' -Value $icone }
-    } catch { }
     try { if (Test-Path $ChaveDesinstalar) { Set-ItemProperty -Path $ChaveDesinstalar -Name 'DisplayIcon' -Value $exibir } } catch { }
 }
 
@@ -3314,16 +3317,25 @@ function Primeiro-Uso {
     if (Test-Path $marca) { return }
     Set-Content -Path $marca -Value (Get-Date)
     Set-Content -Path (Join-Path $PastaConfig 'novidades-vistas.txt') -Value $script:Versao
-    if (-not (Perguntar ("Olá! Deseja que eu ajuste o Windows para que a impressora não desconecte mais?`n`n" +
-            "A partir de agora, também vou iniciar junto com o computador e acompanhar a impressora ao lado do relógio.`n`n(Recomendado)"))) { return }
-    Correcoes-Permanentes
-    $lista = Get-Impressoras
-    if ($lista.Count -eq 1 -and -not (Test-Path $ArqPrincipal)) {
-        Set-Content -Path $ArqPrincipal -Value $lista[0].Name
-        Definir-Padrao $lista[0].Name | Out-Null
+    if (Perguntar "Olá! Deseja que eu ajuste o Windows para que a impressora não desconecte mais?`n`n(Recomendado)") {
+        Correcoes-Permanentes
+        $lista = Get-Impressoras
+        if ($lista.Count -eq 1 -and -not (Test-Path $ArqPrincipal)) {
+            Set-Content -Path $ArqPrincipal -Value $lista[0].Name
+            Definir-Padrao $lista[0].Name | Out-Null
+        }
+        Avisar "Pronto! O Windows foi ajustado.`n`nReinicie o computador quando puder."
     }
-    Avisar "Pronto! Agora estou cuidando da sua impressora.`n`nReinicie o computador quando puder."
-    Garantir-Vigia -Boasvindas
+    # O vigia só liga com o "Sim" da pessoa
+    Set-Content -Path (Join-Path $PastaConfig 'perguntou-vigia.txt') -Value (Get-Date)
+    if (Perguntar-Vigia) { Alternar-Vigia }
+}
+
+function Perguntar-Vigia {
+    return (Perguntar ("Deseja ligar o vigia da impressora?`n`n" +
+        "Ele fica ao lado do relógio, confere a impressora a cada dois minutos e conserta sozinho quando ela desconectar. " +
+        "Para isso, o programa passa a iniciar junto com o Windows.`n`n" +
+        "Você pode desligá-lo quando quiser em Mais opções."))
 }
 
 function Pilula-Estado($pilula, $faixa, $estado) {
@@ -3752,7 +3764,6 @@ function Abrir-Janela {
         [void][System.Windows.Forms.MessageBox]::Show('O Consertar Impressora já está aberto.', 'Consertar Impressora')
         exit
     }
-    if (-not (Vigia-Ligado) -and -not (Test-Path $ArqVigiaDesligado)) { Registrar-Inicio | Out-Null }
     Corrigir-Inicio
     Registrar-Desinstalador
     Copiar-Para-Config
@@ -3809,10 +3820,7 @@ function Abrir-Janela {
         $marca = Join-Path $PastaConfig 'perguntou-vigia.txt'
         if (Test-Path $marca) { return }
         Set-Content -Path $marca -Value (Get-Date)
-        if (Perguntar ("Deseja que eu continue cuidando da impressora ao lado do relógio?`n`n" +
-                "Assim, eu conserto sozinho quando ela desconectar.`n`n(Recomendado)")) {
-            Alternar-Vigia
-        }
+        if (Perguntar-Vigia) { Alternar-Vigia }
     })
 
     [void]$f.ShowDialog()
