@@ -1,12 +1,12 @@
 ﻿param([switch]$Auto, [switch]$Vigiar, [switch]$Boasvindas, [switch]$Reiniciando, [switch]$PeloPowerShell, [switch]$Desinstalar)
 
-$script:Versao = '2.17.0'
+$script:Versao = '2.18.0'
 
 # O que mudou nesta versão (aparece para a pessoa depois que o programa se atualiza).
 # Frases curtas, em palavras simples. Troque a cada versão nova.
 $script:Novidades = @(
-    'O programa agora abre pelo PowerShell do Windows de forma comum, sem nada escondido.'
-    'O vigia só liga se você aceitar. Ele continua funcionando igual e pode ser desligado em Mais opções.'
+    'A janela não trava mais quando o Windows demora para responder sobre a impressora.'
+    'Se o serviço de impressão do Windows ficar sem responder, o conserto o reinicia sozinho.'
 )
 
 # ============================================================
@@ -479,21 +479,62 @@ function Escolher($titulo, $itens, $textoBotao = 'Escolher', $textoVoltar = 'Can
 # ============================================================
 #   AJUDANTES
 # ============================================================
+# As consultas ao Windows sobre impressoras rodam por trás: quando a impressora some da rede,
+# o Windows pode demorar muito para responder, e a janela não pode travar enquanto isso.
 function Get-Impressoras {
-    @(Get-Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax|Send To|Enviar para' })
+    @(Em-Segundo-Plano {
+        Get-Printer | Where-Object { $_.Name -notmatch 'PDF|XPS|OneNote|Fax|Send To|Enviar para' }
+    } -Limite 60 | Where-Object { $_ })
 }
 
 function Get-Cim($nome) {
-    $n = $nome -replace '\\', '\\' -replace "'", "\'"
-    $r = Get-CimInstance Win32_Printer -Filter "Name='$n'"
-    if (-not $r) { $r = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $nome } }
-    return $r
+    $r = @(Em-Segundo-Plano {
+        param($nome)
+        $n = $nome -replace '\\', '\\' -replace "'", "\'"
+        $r = Get-CimInstance Win32_Printer -Filter "Name='$n'"
+        if (-not $r) { $r = Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $nome } }
+        $r
+    } @($nome) -Limite 60 | Where-Object { $_ })
+    if ($r.Count -gt 0) { return $r[0] }
+    return $null
+}
+
+function Impressora-Padrao-Cim {
+    @(Em-Segundo-Plano {
+        Get-CimInstance Win32_Printer | Where-Object { $_.Default -and $_.Name -notmatch 'PDF|XPS|OneNote|Fax|Send To|Enviar para' } | Select-Object -First 1
+    } -Limite 60 | Where-Object { $_ }) | Select-Object -First 1
+}
+
+function Padrao-Qualquer-Cim {
+    @(Em-Segundo-Plano {
+        Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1
+    } -Limite 60 | Where-Object { $_ }) | Select-Object -First 1
+}
+
+function Fila-De($nome) {
+    @(Em-Segundo-Plano {
+        param($nome)
+        Get-PrintJob -PrinterName $nome -ErrorAction Ignore
+    } @($nome) -Limite 30 | Where-Object { $_ })
+}
+
+function Apagar-Documentos($docs) {
+    $docs = @($docs | Where-Object { $_ })
+    if ($docs.Count -eq 0) { return }
+    Em-Segundo-Plano {
+        param($docs)
+        foreach ($d in $docs) { Remove-PrintJob -InputObject $d -ErrorAction SilentlyContinue }
+    } @(, $docs) -Limite 30 | Out-Null
 }
 
 # Executa um trabalho pesado sem congelar a janela
-function Em-Segundo-Plano([scriptblock]$bloco, $argumentos = @()) {
+# -Limite: segundos até desistir (0 = espera o quanto for preciso). Se desistir, devolve nada
+# e marca $script:WindowsDemorou, para o conserto reiniciar o serviço de impressão.
+function Em-Segundo-Plano([scriptblock]$bloco, $argumentos = @(), [int]$Limite = 0) {
     if (-not $script:Form) { return (& $bloco @argumentos) }
-    if (-not $script:EspacoTrabalho -or $script:EspacoTrabalho.RunspaceStateInfo.State -ne 'Opened') {
+    # Um espaço por vez; se o atual ainda estiver ocupado (ou preso), usa outro
+    if (-not $script:EspacoTrabalho -or $script:EspacoTrabalho.RunspaceStateInfo.State -ne 'Opened' -or
+            $script:EspacoTrabalho.RunspaceAvailability -ne 'Available') {
         $script:EspacoTrabalho = [runspacefactory]::CreateRunspace()
         $script:EspacoTrabalho.Open()
     }
@@ -502,8 +543,20 @@ function Em-Segundo-Plano([scriptblock]$bloco, $argumentos = @()) {
     [void]$ps.AddScript($bloco.ToString())
     foreach ($a in $argumentos) { [void]$ps.AddArgument($a) }
     $h = $ps.BeginInvoke()
-    while (-not $h.IsCompleted) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40 }
-    $r = $ps.EndInvoke($h)
+    $fim = $null; if ($Limite -gt 0) { $fim = (Get-Date).AddSeconds($Limite) }
+    while (-not $h.IsCompleted) {
+        if ($fim -and (Get-Date) -gt $fim) {
+            # O Windows não respondeu a tempo: deixa a consulta para trás e segue
+            try { [void]$ps.BeginStop($null, $null) } catch { }
+            $script:EspacoTrabalho = $null
+            $script:WindowsDemorou = $true
+            Registrar "O serviço de impressão do Windows não respondeu em $Limite segundos."
+            return $null
+        }
+        [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40
+    }
+    $r = $null
+    try { $r = $ps.EndInvoke($h) } catch { }
     $ps.Dispose()
     return $r
 }
@@ -969,7 +1022,7 @@ function Mesma-Rede($ip) {
 
 # Documentos travados: com erro, ou parados há muito tempo
 function Documentos-Travados($nome) {
-    @(Get-PrintJob -PrinterName $nome | Where-Object {
+    @(Fila-De $nome | Where-Object {
         "$($_.JobStatus)" -match 'Error|Erro|Blocked|Deleting|Offline' -or
         ($_.SubmittedTime -and ((Get-Date) - $_.SubmittedTime).TotalMinutes -gt 15 -and "$($_.JobStatus)" -notmatch 'Printing|Imprimindo')
     })
@@ -977,12 +1030,18 @@ function Documentos-Travados($nome) {
 
 function Reiniciar-Spooler([switch]$LimparFila) {
     Info 'Reiniciando o serviço de impressão do Windows...'
-    Stop-Service -Name Spooler -Force
-    Start-Sleep -Seconds 2; Respirar
-    if ($LimparFila) { Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force }
-    Set-Service -Name Spooler -StartupType Automatic
-    Start-Service -Name Spooler
-    Start-Sleep -Seconds 3; Respirar
+    $limpar = [bool]$LimparFila
+    Em-Segundo-Plano {
+        param($limpar)
+        Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        # Se o serviço travou e não parou, encerra o processo dele
+        if ((Get-Service Spooler).Status -ne 'Stopped') { Stop-Process -Name spoolsv -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
+        if ($limpar) { Remove-Item "$env:SystemRoot\System32\spool\PRINTERS\*" -Force -ErrorAction SilentlyContinue }
+        Set-Service -Name Spooler -StartupType Automatic
+        Start-Service -Name Spooler -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 3
+    } @($limpar) -Limite 90 | Out-Null
     return ((Get-Service Spooler).Status -eq 'Running')
 }
 
@@ -992,6 +1051,7 @@ function Consertar-Inteligente([switch]$Completo) {
     $pendencias = New-Object System.Collections.ArrayList  # o que a pessoa precisa fazer
     Titulo 'Procurando o problema...'
     Registrar '--- Conserto iniciado ---'
+    $script:WindowsDemorou = $false
 
     $script:DicaRede = $null
     $temRede = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
@@ -1008,6 +1068,13 @@ function Consertar-Inteligente([switch]$Completo) {
     }
 
     $lista = Get-Impressoras
+    if ($lista.Count -eq 0 -and $script:WindowsDemorou) {
+        # O Windows travou ao listar as impressoras: reinicia o serviço e tenta de novo
+        Aviso 'O serviço de impressão do Windows não respondeu. Reiniciando...'
+        if (Reiniciar-Spooler) { [void]$achados.Add('O serviço de impressão do Windows estava travado e foi reiniciado.') }
+        $script:WindowsDemorou = $false
+        $lista = Get-Impressoras
+    }
     if ($lista.Count -eq 0) {
         [void]$pendencias.Add('Não há nenhuma impressora instalada. Clique em "Instalar impressora".')
         return [pscustomobject]@{ Achados = $achados; Pendencias = $pendencias }
@@ -1108,7 +1175,7 @@ function Consertar-Inteligente([switch]$Completo) {
         $travados = Documentos-Travados $p.Name
         if ($travados.Count -gt 0) {
             Info "$($travados.Count) documento(s) travado(s) na fila. Removendo..."
-            $travados | Remove-PrintJob
+            Apagar-Documentos $travados
             Start-Sleep -Seconds 1
             if ((Documentos-Travados $p.Name).Count -gt 0) { $precisaReiniciar = $true }
             Ok 'Fila destravada.'
@@ -1119,6 +1186,11 @@ function Consertar-Inteligente([switch]$Completo) {
         }
     }
 
+    if ($script:WindowsDemorou) {
+        Aviso 'O serviço de impressão do Windows estava demorando para responder.'
+        [void]$achados.Add('O serviço de impressão do Windows estava travado e foi reiniciado.')
+        $precisaReiniciar = $true
+    }
     # 3) Só reinicia o serviço quando é preciso (fila que não saiu, troca de endereço ou conserto completo)
     if ($precisaReiniciar) {
         if (Reiniciar-Spooler -LimparFila) {
@@ -1138,7 +1210,7 @@ function Consertar-Inteligente([switch]$Completo) {
     }
 
     # 5) A impressora padrão certa? (muita gente "imprime" no PDF sem saber)
-    $padrao = Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1
+    $padrao = Padrao-Qualquer-Cim
     $principal = $null
     if (Test-Path $ArqPrincipal) { $principal = (Get-Content $ArqPrincipal -Raw).Trim() }
     if ($principal -and (Get-Printer -Name $principal) -and $padrao.Name -ne $principal) {
@@ -1180,14 +1252,21 @@ function Consertar { Consertar-Inteligente -Completo | Out-Null }
 # Envia a página de teste e confere se a folha realmente saiu do computador.
 # "Enviada" só quer dizer que o Windows aceitou; se ela fica parada na fila, a impressora não está recebendo.
 function Enviar-Teste($nome) {
-    $antes = @(Get-PrintJob -PrinterName $nome -ErrorAction Ignore | ForEach-Object { $_.Id })
-    $r = Invoke-CimMethod -InputObject (Get-Cim $nome) -MethodName PrintTestPage
-    if ($r.ReturnValue -ne 0) { Erro 'Não foi possível enviar a página de teste. Clique primeiro em "Não está imprimindo".'; return $false }
+    $antes = @(Fila-De $nome | ForEach-Object { $_.Id })
+    $cim = Get-Cim $nome
+    $r = $null
+    if ($cim) {
+        $r = @(Em-Segundo-Plano {
+            param($cim)
+            Invoke-CimMethod -InputObject $cim -MethodName PrintTestPage
+        } @($cim) -Limite 60 | Where-Object { $_ }) | Select-Object -First 1
+    }
+    if (-not $r -or $r.ReturnValue -ne 0) { Erro 'Não foi possível enviar a página de teste. Clique primeiro em "Não está imprimindo".'; return $false }
     Info 'Página de teste enviada. Conferindo se ela saiu do computador (até um minuto)...'
     $limite = (Get-Date).AddSeconds(60)
     $novos = @()
     while ((Get-Date) -lt $limite) {
-        $novos = @(Get-PrintJob -PrinterName $nome -ErrorAction Ignore | Where-Object { $antes -notcontains $_.Id })
+        $novos = @(Fila-De $nome | Where-Object { $antes -notcontains $_.Id })
         if ($novos.Count -eq 0) { break }
         foreach ($x in 1..10) { Start-Sleep -Milliseconds 100; Respirar }
     }
@@ -2645,7 +2724,7 @@ function Gerar-Diagnostico {
     $l.Add("Redes salvas: $((@(Redes-Salvas)) -join ', ')")
     $vis = @(Redes-Visiveis)
     $l.Add("Redes ao alcance: $($vis -join ', ')$(if ($script:WiFiSemLocalizacao) { ' (Windows bloqueando: Localização desligada)' })")
-    $padrao = (Get-CimInstance Win32_Printer | Where-Object { $_.Default } | Select-Object -First 1).Name
+    $padrao = (Padrao-Qualquer-Cim).Name
     $l.Add("Impressora padrão: $padrao")
     $l.Add('')
     $l.Add('IMPRESSORAS')
@@ -2695,7 +2774,7 @@ function Ver-Fila($soDe = $null) {
     $docs = @()
     foreach ($p in Get-Impressoras) {
         if ($soDe -and $p.Name -ne $soDe) { continue }
-        foreach ($j in @(Get-PrintJob -PrinterName $p.Name -ErrorAction Ignore)) { $docs += [pscustomobject]@{ Impressora = $p.Name; Doc = $j } }
+        foreach ($j in @(Fila-De $p.Name)) { $docs += [pscustomobject]@{ Impressora = $p.Name; Doc = $j } }
     }
     if ($docs.Count -eq 0) {
         Ok 'A fila está vazia.'
@@ -2719,7 +2798,7 @@ function Ver-Fila($soDe = $null) {
         $alvos = @($docs[$i])
         if (-not (Perguntar "Deseja cancelar o documento ""$($alvos[0].Doc.DocumentName)""?" -PadraoNao)) { return }
     }
-    foreach ($x in $alvos) { Remove-PrintJob -InputObject $x.Doc -ErrorAction SilentlyContinue }
+    Apagar-Documentos @($alvos | ForEach-Object { $_.Doc })
     Ok "$($alvos.Count) documento(s) cancelado(s)."
 }
 
@@ -3257,7 +3336,7 @@ function Consertar-Amigavel {
     }
     $texto += 'Não encontrei mais nenhum problema no computador.'
     if (Perguntar ($texto + "`n`nDeseja imprimir uma página de teste para conferir?")) {
-        $alvo = Get-CimInstance Win32_Printer | Where-Object { $_.Default -and $_.Name -notmatch $script:FiltroVirtual } | Select-Object -First 1
+        $alvo = Impressora-Padrao-Cim
         if (-not $alvo) { $alvo = Get-Cim (Get-Impressoras)[0].Name }
         Enviar-Teste $alvo.Name | Out-Null
     }
